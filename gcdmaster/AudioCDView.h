@@ -61,6 +61,15 @@ class AudioCDView : public Gtk::Box
 
     sigc::signal<void(unsigned long)> signal_tocModified;
 
+    // Disc operation mode (CD writing, ...): the view shows the whole
+    // disc and does not accept edits or pointer interaction. The progress
+    // overlay is left in place when the operation ends, until the user
+    // clicks in the view or the TOC changes.
+    void setOperationMode(bool active);
+    bool operationMode() const { return operationMode_; }
+    void setOperationProgress(unsigned long sample);
+    void clearOperationProgress();
+
   protected:
     static const char *sample2string(unsigned long sample);
     static unsigned long string2sample(const char *s);
@@ -76,6 +85,7 @@ class AudioCDView : public Gtk::Box
     Glib::RefPtr<Gio::SimpleAction> trackInfoAction_;
 
     Mode mode_;
+    bool operationMode_ = false;
     SampleDisplay *sampleDisplay_;
 
     Gtk::Entry *markerPos_;
@@ -85,6 +95,7 @@ class AudioCDView : public Gtk::Box
     Gtk::Scrollbar *scrollBar_;
 
     void setup_actions();
+    void updateLocks();
     void tocBlockedMsg();
     void markerSetCallback(unsigned long);
     void cursorMovedCallback(unsigned long);

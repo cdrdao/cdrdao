@@ -61,10 +61,13 @@ TocEdit::~TocEdit()
         delete trackDataScrap_;
 }
 
-void TocEdit::toc(Toc *t, const std::string &filename = "unnamed.toc", bool nodata)
+void TocEdit::toc(Toc *t, const std::string &filename = "unnamed.toc", bool nodata,
+                  bool keepSamples)
 {
-    if (toc_)
-        delete toc_;
+    unsigned long oldLength = toc_ ? toc_->length().samples() : 0;
+
+    // Deleted once nothing refers to it anymore (the sample manager's reader).
+    Toc *oldToc = toc_;
 
     if (t == NULL)
         toc_ = new Toc;
@@ -76,11 +79,17 @@ void TocEdit::toc(Toc *t, const std::string &filename = "unnamed.toc", bool noda
     editBlocked_ = false;
     nodata_ = nodata;
 
-    if (sampleManager_)
-        delete sampleManager_;
-    sampleManager_ = new SampleManager(588);
+    keepSamples = keepSamples && sampleManager_ && oldLength > 0 &&
+                  toc_->length().samples() == oldLength;
 
-    sampleManager_->setTocEdit(this);
+    if (keepSamples) {
+        sampleManager_->tocReplaced();
+    } else {
+        delete sampleManager_;
+        sampleManager_ = new SampleManager(588);
+        sampleManager_->setTocEdit(this);
+    }
+    delete oldToc;
 
     if (toc_->length().samples() > 0) {
 
@@ -92,7 +101,7 @@ void TocEdit::toc(Toc *t, const std::string &filename = "unnamed.toc", bool noda
             queueConversion((*i).c_str());
 
         // Second, queue for toc scan.
-        if (!nodata_)
+        if (!nodata_ && !keepSamples)
             queueScan(0, -1);
     }
 
@@ -157,7 +166,7 @@ void TocEdit::filename(const std::string &fname)
     }
 }
 
-int TocEdit::readToc(const char *fname)
+int TocEdit::readToc(const char *fname, bool keepSamples)
 {
     if (!editable())
         return 0;
@@ -175,7 +184,7 @@ int TocEdit::readToc(const char *fname)
         // Sometimes length fields are ommited. Make sure we got everything.
         t->recomputeLength();
 
-        toc(t, fname);
+        toc(t, fname, false, keepSamples);
         empty_ = false;
         return 0;
     }

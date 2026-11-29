@@ -108,6 +108,9 @@ class CdDevice : public sigc::trackable
     std::string statusText() const;
     Process *process() const { return process_; }
 
+    // Command line of the last cdrdao process started on this device.
+    const std::string &commandLine() const { return commandLine_; }
+
     int exitStatus() const;
 
     void status(Status);
@@ -159,12 +162,29 @@ class CdDevice : public sigc::trackable
     bool ejectCd(bool load = false);
     bool loadCd() { return ejectCd(true); }
 
-    bool recordDao(Gtk::Window &parent, TocEdit *, int simulate, int multiSession, int speed,
-                   int eject, int reload, int buffer, int overburn);
+    struct RecordOptions {
+        // 0: write, 1: simulate, 2: simulate then write. cdrdao has no
+        // mode for 2: recordDao() only accepts 0 and 1, and the caller
+        // runs the write itself once the simulation succeeded.
+        int simulate = 0;
+        int multiSession = 0;
+        int speed = 0;
+        int eject = 0;
+        int reload = 0;
+        int buffer = 0;
+        int overburn = 0;
+    };
+
+    // Starts a cdrdao child process writing the TOC. Progress is reported
+    // through progress() and guiUpdate(UPD_PROGRESS_STATUS); the caller is
+    // responsible for displaying it (no progress dialog is opened).
+    bool recordDao(TocEdit *, const RecordOptions &options);
     void abortDaoRecording();
 
-    int extractDao(Gtk::Window &parent, const std::string &tocFile, const std::string &dataFile,
-                   int correction, int readSubChanMode);
+    // Starts a cdrdao child process reading the disc to 'dataFile' and
+    // 'tocFile'. Like recordDao(), opens no progress dialog.
+    int extractDao(const std::string &tocFile, const std::string &dataFile, int correction,
+                   int readSubChanMode);
     void abortDaoReading();
 
     int duplicateDao(Gtk::Window &parent, int simulate, int multiSession, int speed, int eject,
@@ -299,6 +319,7 @@ class CdDevice : public sigc::trackable
     int progressWriterFill_ = 0;
 
     Process *process_ = nullptr;
+    std::string commandLine_;
 
     // slave device (used when copying etc.)
     CdDevice *slaveDevice_ = nullptr;

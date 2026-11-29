@@ -321,6 +321,35 @@ void SampleDisplay::clearRegion()
     }
 }
 
+void SampleDisplay::setProgress(unsigned long sample)
+{
+    if (progressSet_) {
+        // Updates arrive many times per second; skip the expensive redraw when the
+        // progress line stays in the same pixel column.
+        gint oldX = sample2pixel(progressSample_);
+        gint newX = sample2pixel(sample);
+        if (oldX >= 0 && oldX == newX) {
+            progressSample_ = sample;
+            return;
+        }
+    }
+
+    progressSample_ = sample;
+    progressSet_ = true;
+    drawSamples(); // no-op until the widget is sized
+    queue_draw();
+}
+
+void SampleDisplay::clearProgress()
+{
+    if (!progressSet_)
+        return;
+
+    progressSet_ = false;
+    drawSamples();
+    queue_draw();
+}
+
 int SampleDisplay::getRegion(unsigned long *start, unsigned long *end)
 {
     if (regionSet_) {
@@ -528,6 +557,7 @@ void SampleDisplay::on_draw_callback(const Cairo::RefPtr<Cairo::Context> &cr, in
     }
     draw_marker(d);
     draw_audio_marker(d);
+    draw_progress_line(d);
     draw_cursor(d);
 }
 
@@ -742,6 +772,19 @@ void SampleDisplay::draw_audio_marker(Drawer &d)
     d.drawLine(x, trackLineY_, x, height_ - 1);
 }
 
+void SampleDisplay::draw_progress_line(Drawer &d)
+{
+    if (!progressSet_ || progressSample_ < minSample_ || progressSample_ > maxSample_)
+        return;
+
+    gint x = sample2pixel(progressSample_);
+    if (x < 0)
+        return;
+
+    d.setColor(progressLineColor_);
+    d.drawLine(x, trackLineY_, x, height_ - 1);
+}
+
 void SampleDisplay::setMarker(unsigned long sample)
 {
     if (markerSet_)
@@ -803,6 +846,18 @@ void SampleDisplay::drawSamples()
     d.setColor(white_);
     d.drawRectangle(0, 0, width_, height_);
 
+    if (progressSet_ && draw_samples_ && progressSample_ >= minSample_) {
+        gint progressX =
+            (progressSample_ > maxSample_) ? sampleEndX_ : sample2pixel(progressSample_);
+        if (progressX >= sampleStartX_) {
+            d.setColor(progressBackgroundColor_);
+            d.drawRectangle(sampleStartX_, lcenter_ - halfHeight, progressX - sampleStartX_ + 1,
+                            chanHeight_);
+            d.drawRectangle(sampleStartX_, rcenter_ - halfHeight, progressX - sampleStartX_ + 1,
+                            chanHeight_);
+        }
+    }
+
     if (!draw_samples_)
         return;
 
@@ -840,19 +895,31 @@ void SampleDisplay::drawSamples()
         }
     }
 
-    d.setColor(sampleColor_);
+    // Waveform colour for the column/segment starting at 'sample': progress wins over the
+    // selection region, which wins over the normal colour. Only touches the drawer on change.
+    const Gdk::RGBA *curColor = &sampleColor_;
+    d.setColor(*curColor);
+    auto applyColor = [&](unsigned long sample) {
+        const Gdk::RGBA *want = &sampleColor_;
+        if (progressSet_ && sample < progressSample_)
+            want = &progressColor_;
+        else if (regionActive == 1)
+            want = &markerColor_;
+        if (want != curColor) {
+            curColor = want;
+            d.setColor(*curColor);
+        }
+    };
 
     if (bres > 0) {
         for (s = minSample_, i = sampleStartX_; s < maxSample_ && i <= sampleEndX_; s += res, i++) {
             lnegsum = lpossum = rnegsum = rpossum = 0;
 
-            if (regionStart != -1 && i >= regionStart && regionActive == 0) {
+            if (regionStart != -1 && i >= regionStart && regionActive == 0)
                 regionActive = 1;
-                d.setColor(markerColor_);
-            } else if (regionActive == 1 && i > regionEnd) {
+            else if (regionActive == 1 && i > regionEnd)
                 regionActive = 2;
-                d.setColor(sampleColor_);
-            }
+            applyColor(s);
 
             tocEdit_->sampleManager()->getPeak(s, s + res, &lnegsum, &lpossum, &rnegsum, &rpossum);
 
@@ -906,13 +973,11 @@ void SampleDisplay::drawSamples()
                     }
                 }
 
-                if (regionStart != -1 && i >= regionStart && regionActive == 0) {
+                if (regionStart != -1 && i >= regionStart && regionActive == 0)
                     regionActive = 1;
-                    d.setColor(markerColor_);
-                } else if (regionActive == 1 && i > regionEnd) {
+                else if (regionActive == 1 && i > regionEnd)
                     regionActive = 2;
-                    d.setColor(sampleColor_);
-                }
+                applyColor((unsigned long)ds);
 
                 pos = double(lnegsum) * halfHeight;
                 pos /= SHRT_MAX;
@@ -959,11 +1024,10 @@ void SampleDisplay::drawSamples()
                         minSample_ + j - 1 >= regionStartSample_ &&
                         minSample_ + j <= regionEndSample_) {
                         regionActive = 1;
-                        d.setColor(markerColor_);
                     } else if (regionActive == 1 && minSample_ + j > regionEndSample_) {
                         regionActive = 2;
-                        d.setColor(sampleColor_);
                     }
+                    applyColor(minSample_ + j - 1);
 
                     pos = sampleBuf[j - 1].left() * halfHeight;
                     pos /= SHRT_MAX;

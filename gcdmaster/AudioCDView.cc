@@ -198,12 +198,12 @@ void AudioCDView::update(unsigned long level)
         }
     }
 
-    if (level & UPD_PLAY_STATUS) {
-        bool playing = project_->playStatus() == AudioCDProject::PLAYING;
-        bool stopped = project_->playStatus() == AudioCDProject::STOPPED;
-        sampleDisplay_->setPointerLocked(playing);
-        sampleDisplay_->setEditingLocked(!stopped);
-    }
+    if (level & UPD_PLAY_STATUS)
+        updateLocks();
+
+    // A leftover progress overlay no longer matches an edited TOC.
+    if (!operationMode_ && (level & (UPD_TOC_DATA | UPD_TRACK_DATA)))
+        sampleDisplay_->clearProgress();
 
     trackInfoDialog_->update(level, tocEditView_);
     addSilenceDialog_->update(level, tocEditView_);
@@ -265,6 +265,42 @@ void AudioCDView::zoomOut()
     }
 }
 
+void AudioCDView::updateLocks()
+{
+    bool playing = project_->playStatus() == AudioCDProject::PLAYING;
+    bool stopped = project_->playStatus() == AudioCDProject::STOPPED;
+    sampleDisplay_->setPointerLocked(playing || operationMode_);
+    sampleDisplay_->setEditingLocked(!stopped || operationMode_);
+}
+
+void AudioCDView::setOperationMode(bool active)
+{
+    if (operationMode_ == active)
+        return;
+
+    operationMode_ = active;
+    if (active) {
+        tocEditView_->sampleSelectionClear();
+        sampleDisplay_->clearProgress();
+        fullView();
+        update(UPD_SAMPLE_SEL);
+    }
+    updateLocks();
+
+    for (Gtk::Entry *e : {markerPos_, selectionStartPos_, selectionEndPos_})
+        e->set_sensitive(!active);
+}
+
+void AudioCDView::setOperationProgress(unsigned long sample)
+{
+    sampleDisplay_->setProgress(sample);
+}
+
+void AudioCDView::clearOperationProgress()
+{
+    sampleDisplay_->clearProgress();
+}
+
 void AudioCDView::fullView()
 {
     tocEditView_->sampleViewFull();
@@ -302,6 +338,9 @@ void AudioCDView::trackMarkSelectedCallback(int trackNr, int indexNr)
 // Called when the user clicks on the SampleDisplay
 void AudioCDView::markerSetCallback(unsigned long sample)
 {
+    // First click after a disc operation dismisses its progress overlay.
+    if (!operationMode_)
+        sampleDisplay_->clearProgress();
     tocEditView_->sampleMarker(sample);
     // A click also parks the playhead here. While audio is actually playing the
     // playhead belongs to playback, so the press is ignored upstream.

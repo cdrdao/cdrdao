@@ -43,6 +43,12 @@
 #include "util.h"
 #include "xcdrdao.h"
 #include "CddbWindow.h"
+#include "remote.h"
+#include "SampleManager.h"
+#include "TaskManager.h"
+#include "trackdb/TempFileManager.h"
+
+#include <algorithm>
 
 AudioCDProject *AudioCDProject::create(Glib::RefPtr<Gtk::Builder> builder,
                                        const Glib::ustring &path)
@@ -73,14 +79,17 @@ AudioCDProject::AudioCDProject(BaseObjectType *cobject, const Glib::RefPtr<Gtk::
     add_action("cddb", sigc::mem_fun(*this, &AudioCDProject::cddbQuery));
     toc_read_action_ = add_action("toc-read", sigc::mem_fun(*this, &AudioCDProject::tocRead));
     cd_read_action_ = add_action("cd-read", sigc::mem_fun(*this, &AudioCDProject::CDRead));
-    add_action("record", sigc::mem_fun(*this, &AudioCDProject::recordToc2CD));
+    record_action_ = add_action("record", sigc::mem_fun(*this, &AudioCDProject::recordToc2CD));
     play_action_ = add_action("play", sigc::mem_fun(*this, &AudioCDProject::on_play_clicked));
     stop_action_ = add_action("stop", sigc::mem_fun(*this, &AudioCDProject::on_stop_clicked));
     pause_action_ = add_action("pause", sigc::mem_fun(*this, &AudioCDProject::on_pause_clicked));
 
-    add_action("zoom-in", sigc::mem_fun(*this, &AudioCDProject::on_zoom_in_clicked));
-    add_action("zoom-out", sigc::mem_fun(*this, &AudioCDProject::on_zoom_out_clicked));
-    add_action("zoom-fit", sigc::mem_fun(*this, &AudioCDProject::on_zoom_fit_clicked));
+    zoom_in_action_ =
+        add_action("zoom-in", sigc::mem_fun(*this, &AudioCDProject::on_zoom_in_clicked));
+    zoom_out_action_ =
+        add_action("zoom-out", sigc::mem_fun(*this, &AudioCDProject::on_zoom_out_clicked));
+    zoom_fit_action_ =
+        add_action("zoom-fit", sigc::mem_fun(*this, &AudioCDProject::on_zoom_fit_clicked));
 
     // Radio Buttons nonsense. Just doesn't work from UI, requires
     // some ridiculously complicated hoop jumping.  Action needs to be
@@ -96,6 +105,7 @@ AudioCDProject::AudioCDProject(BaseObjectType *cobject, const Glib::RefPtr<Gtk::
         action->set_state(state);
     });
     add_action(action);
+    drag_mode_action_ = action;
 
     auto audio_toolbar = builder_->get_object<Gtk::Box>("audio-toolbar");
     auto sep_mode = builder->get_object<Gtk::Separator>("sep-mode");
@@ -153,6 +163,10 @@ AudioCDProject::AudioCDProject(BaseObjectType *cobject, const Glib::RefPtr<Gtk::
     stopButton_ = builder_->get_object<Gtk::Button>("gtk-stop");
     stopButton_->signal_clicked().connect(sigc::mem_fun(*this, &AudioCDProject::on_cancel_clicked));
 
+    abortButton_ = builder_->get_object<Gtk::Button>("abort-button");
+    abortButton_->signal_clicked().connect(
+        sigc::mem_fun(*this, &AudioCDProject::abortDeviceOperation));
+
     soundInterface_ = SoundIF::create();
     if (!soundInterface_) {
         play_action_->set_enabled(false);
@@ -161,9 +175,9 @@ AudioCDProject::AudioCDProject(BaseObjectType *cobject, const Glib::RefPtr<Gtk::
     }
 }
 
-void AudioCDProject::loadNewToc(const std::string &tocfile, bool anonymous)
+void AudioCDProject::loadNewToc(const std::string &tocfile, bool anonymous, bool keepSamples)
 {
-    if (tocEdit_->readToc(tocfile.c_str()) != 0) {
+    if (tocEdit_->readToc(tocfile.c_str(), keepSamples) != 0) {
         errorDialog("Unable to parse audio CD TOC content");
         return;
     }
@@ -300,6 +314,11 @@ void AudioCDProject::cancelEnable(bool enable)
 bool AudioCDProject::on_close_request()
 {
     log_message(0, "AudioCDProject: close request");
+    if (opDevice_) {
+        MessageBox::message(*this, _("A disc operation is in progress"),
+                            {_("Abort it before closing the project.")});
+        return true;
+    }
     if (tocEdit_->tocDirty()) {
 
         Glib::ustring message = "Project ";
@@ -378,9 +397,15 @@ void AudioCDProject::saveAsDone(Glib::RefPtr<Gtk::FileDialog> dialog,
 
 void AudioCDProject::recordToc2CD()
 {
-    if (!recordTocDialog_)
+    if (opDevice_)
+        return;
+
+    if (!recordTocDialog_) {
         recordTocDialog_ =
             Glib::make_refptr_for_instance<RecordTocDialog>(new RecordTocDialog(tocEdit_));
+        recordTocDialog_->signalRecordStarted.connect(
+            sigc::mem_fun(*this, &AudioCDProject::startRecordOperation));
+    }
 
     recordTocDialog_->start(this);
     recordTocDialog_->present();
@@ -418,8 +443,14 @@ void AudioCDProject::CDRead()
                             {_("This will replace your current project.")});
         return;
     }
-    if (!cdReader_)
+    if (opDevice_)
+        return;
+
+    if (!cdReader_) {
         cdReader_ = AudioCDRead::create(this);
+        cdReader_->signalReadRequested.connect(
+            sigc::mem_fun(*this, &AudioCDProject::startReadOperation));
+    }
 
     cdReader_->present();
 }
@@ -531,6 +562,545 @@ void AudioCDProject::update(unsigned long level)
     save_action_->set_enabled(!tocEdit_->empty());
     save_as_action_->set_enabled(!tocEdit_->empty());
     stopButton_->set_sensitive(tocEdit_->isQueueActive());
+
+    if (opDevice_) {
+        if (level & UPD_PROGRESS_STATUS)
+            updateDeviceOperation();
+        // The play status handling above may have re-enabled actions.
+        setOperationActionsEnabled(false);
+    }
+}
+
+static std::string formatDuration(gint64 usecs)
+{
+    long secs = usecs > 0 ? (long)(usecs / G_USEC_PER_SEC) : 0;
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%ld:%02ld:%02ld", secs / 3600, (secs % 3600) / 60, secs % 60);
+    return buf;
+}
+
+void AudioCDProject::beginDeviceOperation(CdDevice *device, CdDevice::Action action, int simulate)
+{
+    if (!device || opDevice_)
+        return;
+
+    if (playStatus_ != STOPPED)
+        playStop();
+
+    opDevice_ = device;
+    opAction_ = action;
+    opSimulate_ = simulate;
+    opAbortRequested_ = false;
+    opSeenData_ = false;
+    opStatus_ = opTotalTracks_ = opTrack_ = opTrackProgress_ = opTotalProgress_ = 0;
+    opBufferFill_ = opWriterFill_ = 0;
+    opStartTime_ = g_get_monotonic_time();
+    opProgressStart_ = 0;
+
+    // Reading starts with an in-process TOC read: no cdrdao process yet.
+    if (device->busy())
+        log_message(0, "Disc operation started on %s: %s", device->dev().c_str(),
+                    device->commandLine().c_str());
+    else
+        log_message(0, "Disc operation started on %s", device->dev().c_str());
+
+    tocEdit_->blockEdit();
+    audioCDView_->setOperationMode(true);
+    setOperationActionsEnabled(false);
+
+    abortButton_->set_sensitive(true);
+    abortButton_->set_visible(true);
+    statusbar_->set_tooltip_text(device->commandLine());
+
+    opFinishedConn_ = device->signalProcessFinished.connect(
+        sigc::mem_fun(*this, &AudioCDProject::endDeviceOperation));
+    opTimerConn_ = Glib::signal_timeout().connect_seconds(
+        [this]() {
+            if (opAction_ == CdDevice::A_READ && opStatus_ == PGSMSG_RCD_EXTRACTING)
+                previewScan(false);
+            showDeviceOperationStatus();
+            return true;
+        },
+        1);
+
+    showDeviceOperationStatus();
+    guiUpdate(UPD_EDITABLE_STATE);
+}
+
+void AudioCDProject::startRecordOperation(CdDevice *device,
+                                          const CdDevice::RecordOptions &options)
+{
+    beginDeviceOperation(device, CdDevice::A_RECORD, options.simulate ? 1 : 0);
+    if (opDevice_ != device)
+        return;
+
+    if (options.simulate == 2) {
+        CdDevice::RecordOptions write = options;
+        write.simulate = 0;
+        // Some drives need the disc reloaded before writing after a
+        // simulation; cdrdao only does it when necessary.
+        write.reload = 1;
+        opPendingWrite_ = write;
+        showDeviceOperationStatus();
+    }
+}
+
+// Starts the write that follows a successful simulation, keeping the
+// operation (view lock, Abort button) going. Returns false if it could not
+// be started.
+bool AudioCDProject::startPendingWrite(CdDevice *device)
+{
+    CdDevice::RecordOptions options = *opPendingWrite_;
+    opPendingWrite_.reset();
+
+    log_message(0, "Simulation succeeded, starting to write");
+    if (!device->recordDao(tocEdit_.get(), options))
+        return false;
+
+    opSimulate_ = 0;
+    opSeenData_ = false;
+    opStatus_ = opTotalTracks_ = opTrack_ = opTrackProgress_ = opTotalProgress_ = 0;
+    opBufferFill_ = opWriterFill_ = 0;
+    opProgressStart_ = 0;
+    audioCDView_->clearOperationProgress();
+    statusbar_->set_tooltip_text(device->commandLine());
+    log_message(0, "Disc operation continued on %s: %s", device->dev().c_str(),
+                device->commandLine().c_str());
+    showDeviceOperationStatus();
+    return true;
+}
+
+void AudioCDProject::setOperationActionsEnabled(bool enabled)
+{
+    for (auto &a : {record_action_, toc_read_action_, cd_read_action_, zoom_in_action_,
+                    zoom_out_action_, zoom_fit_action_, drag_mode_action_})
+        if (a)
+            a->set_enabled(enabled);
+
+    // Playback actions are restored by update(UPD_PLAY_STATUS).
+    if (!enabled)
+        for (auto &a : {play_action_, pause_action_, stop_action_})
+            a->set_enabled(false);
+}
+
+// Position on the disc, in samples, that the running operation has reached.
+unsigned long AudioCDProject::operationSample() const
+{
+    Toc *toc = tocEdit_->toc();
+    if (!toc)
+        return 0;
+
+    unsigned long total = toc->length().samples();
+
+    switch (opStatus_) {
+    case PGSMSG_WCD_DATA: {
+        // trackProgress is relative to the whole track, pre-gap included.
+        Msf start, end;
+        TrackIterator itr(toc);
+        if (opTrack_ > 0 && itr.find(opTrack_, start, end)) {
+            unsigned long s = start.samples();
+            unsigned long e = end.samples();
+            if (e < s)
+                e = s;
+            return s + (unsigned long)((unsigned long long)(e - s) *
+                                       std::clamp(opTrackProgress_, 0, 1000) / 1000);
+        }
+        return (unsigned long)((unsigned long long)total *
+                               std::clamp(opTotalProgress_, 0, 1000) / 1000);
+    }
+    case PGSMSG_WCD_LEADOUT:
+        return total;
+    default:
+        return 0;
+    }
+}
+
+void AudioCDProject::updateDeviceOperation()
+{
+    if (!opDevice_ || !opDevice_->progressStatusChanged())
+        return;
+
+    int status, totalTracks, track, trackProgress, totalProgress, bufferFill, writerFill;
+    opDevice_->progress(&status, &totalTracks, &track, &trackProgress, &totalProgress,
+                        &bufferFill, &writerFill);
+
+    // A new lead-in after data was written starts another pass (e.g. the
+    // write after a simulation): start the display over.
+    if (status == PGSMSG_WCD_LEADIN && opSeenData_) {
+        opSeenData_ = false;
+        opProgressStart_ = 0;
+        audioCDView_->clearOperationProgress();
+    }
+    if (status == PGSMSG_WCD_DATA)
+        opSeenData_ = true;
+    // Reading analyzes the tracks first, then extracts them: estimate each
+    // phase on its own.
+    if (status != opStatus_ && (status == PGSMSG_RCD_ANALYZING || status == PGSMSG_RCD_EXTRACTING))
+        opProgressStart_ = 0;
+    if (totalProgress > 0 && opProgressStart_ == 0)
+        opProgressStart_ = g_get_monotonic_time();
+
+    opStatus_ = status;
+    opTotalTracks_ = totalTracks;
+    opTrack_ = track;
+    opTrackProgress_ = trackProgress;
+    opTotalProgress_ = totalProgress;
+    opBufferFill_ = bufferFill;
+    opWriterFill_ = writerFill;
+
+    if (opAction_ == CdDevice::A_RECORD && status >= PGSMSG_WCD_LEADIN &&
+        status <= PGSMSG_WCD_LEADOUT)
+        audioCDView_->setOperationProgress(operationSample());
+
+    if (opAction_ == CdDevice::A_READ && status == PGSMSG_RCD_EXTRACTING)
+        previewScan(false);
+
+    showDeviceOperationStatus();
+}
+
+void AudioCDProject::showDeviceOperationStatus()
+{
+    if (!opDevice_)
+        return;
+
+    if (opAbortRequested_) {
+        statusMessage("%s", _("Aborting..."));
+        return;
+    }
+
+    const char *verb = opSimulate_ ? _("Simulating") : _("Writing");
+    std::string s;
+    char buf[128];
+
+    switch (opStatus_) {
+    case PGSMSG_RCD_ANALYZING:
+        snprintf(buf, sizeof(buf), _("Analyzing track %d of %d"), opTrack_, opTotalTracks_);
+        s = buf;
+        break;
+    case PGSMSG_RCD_EXTRACTING:
+        snprintf(buf, sizeof(buf), _("Reading track %d of %d"), opTrack_, opTotalTracks_);
+        s = buf;
+        break;
+    case PGSMSG_WCD_LEADIN:
+        snprintf(buf, sizeof(buf), _("%s lead-in..."), verb);
+        s = buf;
+        break;
+    case PGSMSG_WCD_DATA:
+        snprintf(buf, sizeof(buf), _("%s track %d of %d"), verb, opTrack_, opTotalTracks_);
+        s = buf;
+        break;
+    case PGSMSG_WCD_LEADOUT:
+        snprintf(buf, sizeof(buf), _("%s lead-out..."), verb);
+        s = buf;
+        break;
+    default:
+        if (opAction_ == CdDevice::A_READ && !opDevice_->busy()) {
+            s = _("Reading table of contents from ");
+            s += opDevice_->vendor() + " " + opDevice_->product();
+            s += "...";
+            break;
+        }
+        if (opPendingWrite_) {
+            s = _("Starting simulation on ");
+            s += opDevice_->vendor() + " " + opDevice_->product();
+            s += _(" (recording follows)...");
+            break;
+        }
+        s = _("Starting cdrdao on ");
+        s += opDevice_->vendor() + " " + opDevice_->product();
+        s += "...";
+        break;
+    }
+
+    gint64 now = g_get_monotonic_time();
+
+    if (opStatus_ >= PGSMSG_RCD_ANALYZING && opStatus_ <= PGSMSG_WCD_LEADOUT) {
+        snprintf(buf, sizeof(buf), " — %d%%", std::clamp(opTotalProgress_, 0, 1000) / 10);
+        s += buf;
+    }
+
+    s += _("  ·  elapsed ") + formatDuration(now - opStartTime_);
+
+    // Same estimate as the old progress dialog, once there is enough data.
+    if (opProgressStart_ && opTotalProgress_ > 10 && opTotalProgress_ < 1000) {
+        double elapsed = double(now - opProgressStart_);
+        double total = elapsed * 1000.0 / opTotalProgress_;
+        s += _("  ·  remaining ") + formatDuration((gint64)(total - elapsed));
+    }
+
+    if (opStatus_ == PGSMSG_WCD_DATA) {
+        snprintf(buf, sizeof(buf), _("  ·  buffers %d%% / %d%%"), opBufferFill_, opWriterFill_);
+        s += buf;
+    }
+
+    statusMessage("%s", s.c_str());
+}
+
+void AudioCDProject::abortDeviceOperation()
+{
+    if (!opDevice_ || opAbortRequested_)
+        return;
+
+    Glib::ustring title;
+    switch (opAction_) {
+    case CdDevice::A_RECORD:
+        title = opSimulate_ ? _("Abort simulation?") : _("Abort recording?");
+        break;
+    case CdDevice::A_READ:
+        title = _("Abort reading?");
+        break;
+    case CdDevice::A_DUPLICATE:
+        title = _("Abort duplication?");
+        break;
+    default:
+        return;
+    }
+
+    std::vector<Glib::ustring> lines;
+    if (opAction_ != CdDevice::A_READ && !opSimulate_)
+        lines.push_back(_("The disc being written will probably be unusable."));
+
+    auto ask = Ask2Box::create(*this, title, 1, lines);
+    ask->dialogDone.connect([this](int result) {
+        if (result != 0 || !opDevice_ || opAbortRequested_)
+            return;
+        opAbortRequested_ = true;
+        abortButton_->set_sensitive(false);
+        showDeviceOperationStatus();
+        switch (opAction_) {
+        case CdDevice::A_RECORD:
+            opDevice_->abortDaoRecording();
+            break;
+        case CdDevice::A_READ:
+            opDevice_->abortDaoReading();
+            break;
+        case CdDevice::A_DUPLICATE:
+            opDevice_->abortDaoDuplication();
+            break;
+        default:
+            break;
+        }
+    });
+    ask->choose();
+}
+
+void AudioCDProject::endDeviceOperation(CdDevice *device)
+{
+    if (device != opDevice_)
+        return;
+
+    // Pick up the last progress message.
+    updateDeviceOperation();
+
+    int exitStatus = device->exitStatus();
+
+    // Simulate then write: go on with the write, still as the same
+    // operation (the connections stay in place).
+    bool writeFailed = false;
+    if (opPendingWrite_) {
+        if (exitStatus == 0 && !opAbortRequested_) {
+            if (startPendingWrite(device))
+                return;
+            writeFailed = true;
+        }
+        opPendingWrite_.reset();
+    }
+
+    std::string elapsed = formatDuration(g_get_monotonic_time() - opStartTime_);
+    log_message(0, "Disc operation on %s ended, exit status %d, after %s", device->dev().c_str(),
+                exitStatus, elapsed.c_str());
+
+    const bool reading = opAction_ == CdDevice::A_READ;
+    const char *what = reading ? _("Reading") : opSimulate_ ? _("Simulation") : _("Recording");
+
+    Glib::ustring msg;
+    bool failed = false;
+    if (writeFailed) {
+        msg = _("Simulation finished successfully, but recording could not be started.");
+        failed = true;
+    } else if (exitStatus == 0) {
+        msg = Glib::ustring::compose(_("%1 finished successfully in %2."), what, elapsed);
+        if (opAction_ == CdDevice::A_RECORD)
+            audioCDView_->setOperationProgress(tocEdit_->toc()->length().samples());
+        if (reading)
+            previewScan(true);
+    } else if (exitStatus == 255) {
+        msg = _("Cannot execute cdrdao. Please check your PATH.");
+        failed = true;
+    } else if (opAbortRequested_) {
+        msg = Glib::ustring::compose(_("%1 aborted."), what);
+    } else {
+        msg = Glib::ustring::compose(_("%1 failed. See the console output for details."), what);
+        failed = true;
+    }
+
+    std::string tocFile = opTocFile_;
+    finishDeviceOperation(msg, failed);
+
+    // Replace the fast TOC by the one cdrdao wrote (pre-gaps, indexes,
+    // ISRC codes, CD-TEXT), keeping the waveform when it lines up. The
+    // project must be editable again for this.
+    if (reading && exitStatus == 0) {
+        loadNewToc(tocFile, true, true);
+        statusMessage("%s", msg.c_str());
+    }
+}
+
+// Ends the running operation (whether or not a cdrdao process was started)
+// and gives the project back to the user.
+void AudioCDProject::finishDeviceOperation(const Glib::ustring &msg, bool failed)
+{
+    opFinishedConn_.disconnect();
+    opTimerConn_.disconnect();
+
+    opDevice_ = nullptr;
+    opAction_ = CdDevice::A_NONE;
+    opPendingWrite_.reset();
+    opPreviewFile_.clear();
+    opTocFile_.clear();
+
+    abortButton_->set_visible(false);
+    statusbar_->set_tooltip_text("");
+    audioCDView_->setOperationMode(false);
+    tocEdit_->unblockEdit();
+    setOperationActionsEnabled(true);
+    statusMessage("%s", msg.c_str());
+
+    guiUpdate(UPD_PLAY_STATUS | UPD_EDITABLE_STATE);
+
+    if (failed)
+        ErrorBox::message(*this, msg);
+}
+
+void AudioCDProject::startReadOperation(CdDevice *device, const std::string &dataFile,
+                                        int correction, int subChanMode)
+{
+    if (!device || opDevice_)
+        return;
+
+    FastTocRead *task;
+    try {
+        task = new FastTocRead(device);
+    } catch (std::exception &e) {
+        log_message(-2, "Cannot read the TOC of %s: %s", device->dev().c_str(), e.what());
+        ErrorBox::message(*this, _("Cannot read the table of contents of the CD."));
+        return;
+    }
+
+    opReadDataFile_ = dataFile;
+    opReadCorrection_ = correction;
+    opReadSubChanMode_ = subChanMode;
+
+    // Lock the project right away: the fast TOC read comes first, then the
+    // cdrdao process (see readTocDone()).
+    beginDeviceOperation(device, CdDevice::A_READ);
+
+    if (!deviceTasks_)
+        deviceTasks_ = std::make_unique<TaskManager>(1);
+    task->signalDone.connect([this, task](Toc *toc) {
+        // The task manager is done with the task once this returns.
+        Glib::signal_idle().connect_once([task]() { delete task; });
+        readTocDone(toc);
+    });
+    deviceTasks_->addJob(task);
+}
+
+void AudioCDProject::readTocDone(Toc *toc)
+{
+    if (!opDevice_ || opAction_ != CdDevice::A_READ) {
+        delete toc;
+        return;
+    }
+    if (opAbortRequested_) {
+        delete toc;
+        finishDeviceOperation(_("Reading aborted."), false);
+        return;
+    }
+    if (!toc) {
+        finishDeviceOperation(_("Cannot read the table of contents of the CD."), true);
+        return;
+    }
+
+    // Show the layout of the disc (tracks, total length) with no samples
+    // yet. Replacing the TOC resets the edit block, so take it again.
+    tocEdit_->toc(toc, "", true);
+    tocEdit_->blockEdit();
+    audioCDView_->fullView();
+    guiUpdate(UPD_ALL);
+
+    // The samples are previewed from the data file as cdrdao writes it,
+    // where sample N of the file is sample N of the disc. That holds for an
+    // audio-only disc, not when data tracks are interleaved.
+    bool audioOnly = true;
+    TrackIterator itr(toc);
+    for (const Track *t = itr.first(); t; t = itr.next())
+        if (t->type() != TrackData::AUDIO)
+            audioOnly = false;
+    opPreviewFile_ = audioOnly ? opReadDataFile_ : std::string();
+    opPreviewScanned_ = 0;
+    opPreviewLast_ = 0;
+
+    std::string tocFile;
+    tempFileManager.getTempFile(tocFile, "gcdmaster_temporary", "toc");
+    std::error_code ec;
+    std::filesystem::remove(tocFile, ec);
+    std::filesystem::remove(opReadDataFile_, ec);
+
+    if (opDevice_->extractDao(tocFile, opReadDataFile_, opReadCorrection_, opReadSubChanMode_) !=
+        0) {
+        finishDeviceOperation(_("Cannot start reading."), true);
+        return;
+    }
+
+    opTocFile_ = tocFile;
+    log_message(0, "Disc operation continued on %s: %s", opDevice_->dev().c_str(),
+                opDevice_->commandLine().c_str());
+    statusbar_->set_tooltip_text(opDevice_->commandLine());
+    showDeviceOperationStatus();
+}
+
+// Updates the waveform with the samples cdrdao has written to the data file
+// since the last call. Throttled, unless 'final'.
+void AudioCDProject::previewScan(bool final)
+{
+    if (opPreviewFile_.empty())
+        return;
+
+    gint64 now = g_get_monotonic_time();
+    if (!final && now - opPreviewLast_ < G_USEC_PER_SEC / 4)
+        return;
+
+    std::error_code ec;
+    auto size = std::filesystem::file_size(opPreviewFile_, ec);
+    if (ec)
+        return;
+
+    unsigned long total = tocEdit_->toc()->length().samples();
+    unsigned long avail = std::min<unsigned long>(size / sizeof(Sample), total);
+    if (avail <= opPreviewScanned_)
+        return;
+    // Wait for at least half a second of new audio.
+    if (!final && avail - opPreviewScanned_ < 75 * 588 / 2)
+        return;
+
+    // A TOC over the part of the data file written so far, read the way
+    // cdrdao's own TOC will read it.
+    Toc preview;
+    Track track(TrackData::AUDIO, TrackData::SUBCHAN_NONE);
+    track.append(SubTrack(SubTrack::DATA, TrackData(opPreviewFile_, 0L, 0UL, avail)));
+    preview.append(&track);
+
+    int ret = tocEdit_->sampleManager()->scanFrom(&preview, opPreviewScanned_, avail - 1);
+    if (ret != 0) {
+        log_message(-1, "Cannot preview \"%s\" (%d), giving up on the preview.",
+                    opPreviewFile_.c_str(), ret);
+        opPreviewFile_.clear();
+        return;
+    }
+
+    opPreviewScanned_ = avail;
+    opPreviewLast_ = now;
+    audioCDView_->update(UPD_SAMPLES);
 }
 
 void AudioCDProject::playStart()

@@ -196,18 +196,26 @@ void RecordTocDialog::startActionConfirmed(int clicked_button)
         return;
 
     {
-        int simulate = 0;
+        CdDevice::RecordOptions options;
         if (simulate_cb->get_active())
-            simulate = 1;
+            options.simulate = 1;
         else if (simulateBurn_cb->get_active())
-            simulate = 2;
+            options.simulate = 2;
 
-        int multiSession = CDTarget->getMultisession();
-        int burnSpeed = CDTarget->getSpeed();
-        int overburn = CDTarget->getOverburn();
-        int buffer = CDTarget->getBuffer();
-        int eject = CDTarget->getEject();
-        int reload = CDTarget->getReload();
+        options.multiSession = CDTarget->getMultisession();
+        options.speed = CDTarget->getSpeed();
+        options.overburn = CDTarget->getOverburn();
+        options.buffer = CDTarget->getBuffer();
+        options.eject = CDTarget->getEject();
+        options.reload = CDTarget->getReload();
+
+        // Simulate then write: start with the simulation, which must leave
+        // the disc in the drive.
+        CdDevice::RecordOptions firstPass = options;
+        if (options.simulate == 2) {
+            firstPass.simulate = 1;
+            firstPass.eject = 0;
+        }
 
         auto selector = CDTarget->deviceSelector();
         if (!selector->selection()) {
@@ -217,23 +225,17 @@ void RecordTocDialog::startActionConfirmed(int clicked_button)
 
         auto writeDevice = selector->selection();
 
-        // The progress window must not be a child of this dialog: it is
-        // hidden below while the (modal) progress window is up, and on macOS
-        // hiding a window that has a visible transient child leaves it on
-        // screen but unresponsive. Attach it to our own parent instead.
-        Gtk::Window *progressParent = get_transient_for();
-        if (!progressParent)
-            progressParent = this;
-
         // Leave this dialog up if recording could not be started, so the
         // error alert stays attached to a visible window.
-        if (!writeDevice->recordDao(*progressParent, tocEdit_.get(), simulate, multiSession,
-                                    burnSpeed, eject, reload, buffer, overburn)) {
+        if (!writeDevice->recordDao(tocEdit_.get(), firstPass)) {
             ErrorBox::message(*this, _("Cannot start disk-at-once recording"));
             return;
         }
 
+        // Hide first: the project window shows the progress and may pop up
+        // its own alerts.
+        stop();
+        signalRecordStarted.emit(writeDevice, options);
         guiUpdate(UPD_CD_DEVICE_STATUS);
     }
-    stop();
 }
