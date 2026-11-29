@@ -24,6 +24,7 @@
 #include <filesystem>
 #include "gcdmaster.h"
 
+class CdDevice;
 class DeviceSelector;
 class RecordCDSource;
 
@@ -34,6 +35,10 @@ class AudioCDRead : public Gtk::Window
 
     void update(unsigned long level);
     void start();
+
+    // Emitted when the user starts reading, after the dialog was hidden:
+    // device, data file, paranoia correction mode, sub-channel read mode.
+    sigc::signal<void(CdDevice *, const std::string &, int, int)> signalReadRequested;
 
   private:
     AudioCDRead(Gtk::Window *parent);
@@ -49,7 +54,6 @@ class AudioCDRead : public Gtk::Window
     std::filesystem::path datafilePath_;
     DeviceSelector *deviceSelector_;
     Gtk::Window *parent_;
-    sigc::connection conn_;
 };
 
 #endif

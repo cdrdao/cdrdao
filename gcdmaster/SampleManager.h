@@ -22,6 +22,7 @@
 
 #include <gtkmm.h>
 
+class Toc;
 class TocEdit;
 class TrackDataScrap;
 
@@ -45,6 +46,17 @@ class SampleManager
     void insertSamples(unsigned long pos, unsigned long len, const TrackDataScrap *);
 
     int readSamples();
+
+    // Computes the peaks of samples [start, end] synchronously, reading them
+    // from 'source' instead of the edited TOC. 'source' must hold the same
+    // samples at the same positions, e.g. a data file that cdrdao is still
+    // writing. Peaks of blocks not scanned yet read as silence. Returns 0 on
+    // success, 1 for bad parameters, 2 if the data could not be read.
+    int scanFrom(const Toc *source, unsigned long start, unsigned long end);
+
+    // The edited TOC was replaced by one with the same samples: keep the
+    // peaks and read from the new TOC from now on.
+    void tocReplaced();
 
   private:
     class SampleManagerImpl *impl_;

@@ -22,6 +22,8 @@
 
 #include <gtk/gtk.h>
 #include <gtkmm.h>
+#include <memory>
+#include <optional>
 
 class Track;
 class Sample;
@@ -33,10 +35,12 @@ class TocEdit;
 class RecordTocDialog;
 class AudioCDRead;
 class Cddb;
+class TaskManager;
 
 #include "Toc.h"
 #include "gcdmaster.h"
 #include "CddbWindow.h"
+#include "CdDevice.h"
 
 class AudioCDProject : public GCDWindow
 {
@@ -75,7 +79,17 @@ class AudioCDProject : public GCDWindow
 
     void statusMessage(const char *fmt, ...);
 
-    void loadNewToc(const std::string &path, bool anonymous = false);
+    // With 'keepSamples', the waveform computed so far is kept if the new
+    // TOC has the same length (see TocEdit::toc()).
+    void loadNewToc(const std::string &path, bool anonymous = false, bool keepSamples = false);
+
+    // Disc operations run by a cdrdao process on 'device' (currently CD
+    // writing; reading and duplication will follow). Instead of a progress
+    // dialog, the project view shows the progress over the waveform and the
+    // status bar shows the state, with an Abort button. Editing is blocked
+    // until the process ends. 'simulate' is the recordDao() simulate mode.
+    void beginDeviceOperation(CdDevice *device, CdDevice::Action action, int simulate = 0);
+    bool deviceOperationActive() const { return opDevice_ != nullptr; }
 
     // Controls for app bar
     void cancelEnable(bool);
@@ -135,6 +149,57 @@ class AudioCDProject : public GCDWindow
     Glib::RefPtr<Gio::SimpleAction> play_action_, pause_action_, stop_action_;
     Glib::RefPtr<Gio::SimpleAction> toc_read_action_, cd_read_action_;
     Glib::RefPtr<Gio::SimpleAction> save_action_, save_as_action_;
+    Glib::RefPtr<Gio::SimpleAction> record_action_, drag_mode_action_;
+    Glib::RefPtr<Gio::SimpleAction> zoom_in_action_, zoom_out_action_, zoom_fit_action_;
+
+    // Running disc operation, see beginDeviceOperation().
+    CdDevice *opDevice_ = nullptr;
+    CdDevice::Action opAction_ = CdDevice::A_NONE;
+    int opSimulate_ = 0;
+    bool opAbortRequested_ = false;
+    bool opSeenData_ = false;
+    // Write to start once the running simulation succeeds ("simulate
+    // then write").
+    std::optional<CdDevice::RecordOptions> opPendingWrite_;
+    // Read CD: parameters of the cdrdao process started once the fast TOC
+    // read is done, the TOC file it writes, and the waveform preview built
+    // from the data file while it is written.
+    std::string opReadDataFile_;
+    int opReadCorrection_ = 0;
+    int opReadSubChanMode_ = 0;
+    std::string opTocFile_;
+    std::string opPreviewFile_; // empty: no preview
+    unsigned long opPreviewScanned_ = 0;
+    gint64 opPreviewLast_ = 0;
+    // In-process device work (fast TOC read). Separate from the TocEdit
+    // queue, whose start/end would interfere with the edit blocking.
+    std::unique_ptr<TaskManager> deviceTasks_;
+    int opStatus_ = 0;
+    int opTotalTracks_ = 0;
+    int opTrack_ = 0;
+    int opTrackProgress_ = 0;
+    int opTotalProgress_ = 0;
+    int opBufferFill_ = 0;
+    int opWriterFill_ = 0;
+    gint64 opStartTime_ = 0;     // g_get_monotonic_time() at start
+    gint64 opProgressStart_ = 0; // ... when data progress started, for estimates
+    sigc::connection opFinishedConn_;
+    sigc::connection opTimerConn_;
+    Glib::RefPtr<Gtk::Button> abortButton_;
+
+    void startRecordOperation(CdDevice *device, const CdDevice::RecordOptions &options);
+    void startReadOperation(CdDevice *device, const std::string &dataFile, int correction,
+                            int subChanMode);
+    void readTocDone(Toc *toc);
+    void previewScan(bool final);
+    void finishDeviceOperation(const Glib::ustring &msg, bool failed);
+    bool startPendingWrite(CdDevice *device);
+    void endDeviceOperation(CdDevice *device);
+    void updateDeviceOperation();
+    void showDeviceOperationStatus();
+    void abortDeviceOperation();
+    void setOperationActionsEnabled(bool enabled);
+    unsigned long operationSample() const;
 
     AudioCDView *audioCDView_;
     Glib::RefPtr<RecordTocDialog> recordTocDialog_;

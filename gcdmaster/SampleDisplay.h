@@ -53,6 +53,12 @@ class SampleDisplay : public Gtk::DrawingArea
     void setPointerLocked(bool locked);
     void setEditingLocked(bool locked);
 
+    // Disc operation progress (e.g. CD writing). Samples before 'sample' are drawn in the
+    // progress colour; a thin vertical line marks the current position.
+    void setProgress(unsigned long sample);
+    void clearProgress();
+    bool progressActive() const { return progressSet_; }
+
     void updateToc(unsigned long, unsigned long);
 
     sigc::signal<void(unsigned long)> markerSet;
@@ -132,6 +138,9 @@ class SampleDisplay : public Gtk::DrawingArea
     Gdk::RGBA markerColor_{"red"};
     Gdk::RGBA audioMarkerColor_{"orange"};
     Gdk::RGBA selectionBackgroundColor_{"#ffc0e0"};
+    Gdk::RGBA progressColor_{"#2e8b57"};
+    Gdk::RGBA progressLineColor_{"#1b5e20"};
+    Gdk::RGBA progressBackgroundColor_{"#e8f5e9"};
     Gdk::RGBA white_{"white"};
     Gdk::RGBA black_{"black"};
 
@@ -177,6 +186,9 @@ class SampleDisplay : public Gtk::DrawingArea
     bool audioMarkerSet_ = false;
     unsigned long audioMarkerSample_ = 0;
 
+    bool progressSet_ = false;
+    unsigned long progressSample_ = 0;
+
     bool selectionSet_ = false;
     unsigned long selectionStartSample_;
     unsigned long selectionEndSample_;
@@ -215,6 +227,7 @@ class SampleDisplay : public Gtk::DrawingArea
     gint sample2pixel(unsigned long);
     void draw_marker(Drawer &);
     void draw_audio_marker(Drawer &);
+    void draw_progress_line(Drawer &);
     void removeMarker();
     void drawTimeTick(Drawer &, gint x, gint y, unsigned long sample);
     void drawTimeLine(Drawer &);

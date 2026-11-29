@@ -136,28 +136,14 @@ void AudioCDRead::execute()
 
 void AudioCDRead::executeConfirmed()
 {
-    std::string tocfile;
-
     CdDevice *device = deviceSelector_->selection();
     if (!device)
         return;
-    tempFileManager.getTempFile(tocfile, "gcdmaster_temporary", "toc");
-    log_message(0, "Creating %s", tocfile.c_str());
-    std::filesystem::remove(tocfile);
-    std::filesystem::remove(datafilePath_);
 
-    if (device->extractDao(*parent_, tocfile, datafilePath_.string(), CDSource_->getCorrection(),
-                           CDSource_->getSubChanReadMode()) != 0) {
-        ErrorBox::message(*parent_, _("Cannot start reading"));
-        return;
-    }
-
-    conn_ = device->signalProcessFinished.connect([this, tocfile](CdDevice *device) {
-        this->conn_.disconnect();
-        auto proj = dynamic_cast<AudioCDProject *>(parent_);
-        proj->loadNewToc(tocfile, true);
-    });
+    // The project window runs the read and shows its progress.
     hide();
+    signalReadRequested.emit(device, datafilePath_.string(), CDSource_->getCorrection(),
+                             CDSource_->getSubChanReadMode());
 }
 
 void AudioCDRead::update(unsigned long level)

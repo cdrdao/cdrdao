@@ -17,6 +17,7 @@
  *  Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
  */
 
+#include <algorithm>
 #include <assert.h>
 #include <limits.h>
 #include <math.h>
@@ -66,6 +67,7 @@ class SampleManagerImpl : public sigc::trackable
     void getPeak(unsigned long start, unsigned long end, short *leftNeg, short *leftPos,
                  short *rightNeg, short *rightPos);
     int scanToc(unsigned long start, unsigned long end, bool blocking);
+    int scanFrom(const Toc *source, unsigned long start, unsigned long end);
 
     int readSamples();
     void reallocSamples(unsigned long maxSample);
@@ -106,6 +108,16 @@ int SampleManager::scanToc(unsigned long start, unsigned long end, bool blocking
 int SampleManager::readSamples()
 {
     return impl_->readSamples();
+}
+
+int SampleManager::scanFrom(const Toc *source, unsigned long start, unsigned long end)
+{
+    return impl_->scanFrom(source, start, end);
+}
+
+void SampleManager::tocReplaced()
+{
+    impl_->tocReader_.init(impl_->tocEdit_->toc());
 }
 
 void SampleManager::getPeak(unsigned long start, unsigned long end, short *leftNeg, short *leftPos,
@@ -264,6 +276,56 @@ int SampleManagerImpl::scanToc(unsigned long start, unsigned long end, bool bloc
     }
 
     return 0;
+}
+
+int SampleManagerImpl::scanFrom(const Toc *source, unsigned long start, unsigned long end)
+{
+    if (tocEdit_ == NULL || source == NULL || end < start ||
+        end >= tocEdit_->toc()->length().samples())
+        return 1;
+
+    long oldBlocks = blocks_;
+    reallocSamples(end);
+    for (long i = oldBlocks; i < blocks_; i++)
+        leftNegSamples_[i] = leftPosSamples_[i] = rightNegSamples_[i] = rightPosSamples_[i] = 0;
+
+    // Rescan whole blocks: the block holding 'start' may have been only
+    // partly available at the previous call.
+    unsigned long pos = (start / blocking_) * blocking_;
+
+    TocReader reader(source);
+    if (reader.openData() != 0)
+        return 2;
+    if (reader.seekSample(pos) != 0) {
+        reader.closeData();
+        return 2;
+    }
+
+    int ret = 0;
+    for (long b = pos / blocking_; pos <= end; b++) {
+        long n = std::min<unsigned long>(blocking_, end - pos + 1);
+        if (reader.readSamples(block_, n) != n) {
+            ret = 2;
+            break;
+        }
+        short lneg = 0, lpos = 0, rneg = 0, rpos = 0;
+        for (long j = 0; j < n; j++) {
+            short d = block_[j].left();
+            lpos = std::max(lpos, d);
+            lneg = std::min(lneg, d);
+            d = block_[j].right();
+            rpos = std::max(rpos, d);
+            rneg = std::min(rneg, d);
+        }
+        leftNegSamples_[b] = lneg;
+        leftPosSamples_[b] = lpos;
+        rightNegSamples_[b] = rneg;
+        rightPosSamples_[b] = rpos;
+        pos += n;
+    }
+
+    reader.closeData();
+    return ret;
 }
 
 // Returns:

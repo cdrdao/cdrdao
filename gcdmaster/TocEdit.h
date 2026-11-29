@@ -44,7 +44,10 @@ class TocEdit : public Glib::Object
     TocEdit(Toc *, const std::string &);
     ~TocEdit();
 
-    void toc(Toc *, const std::string &, bool nodata = false);
+    // Replaces the TOC. With 'keepSamples', the waveform peaks computed so
+    // far are kept, without rescanning, if the new TOC has the same length
+    // (it must then hold the same samples).
+    void toc(Toc *, const std::string &, bool nodata = false, bool keepSamples = false);
     Toc *toc() const;
 
     SampleManager *sampleManager();
@@ -65,7 +68,7 @@ class TocEdit : public Glib::Object
     void filename(const std::string &f);
     const std::filesystem::path &filename() const { return filename_; }
 
-    int readToc(const char *);
+    int readToc(const char *, bool keepSamples = false);
     int saveToc();
     int saveAsToc(const std::string &);
 

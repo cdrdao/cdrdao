@@ -732,9 +732,16 @@ void CdDevice::reclaimDevice()
 
 // Starts a 'cdrdao' for recording given toc. Returns false if an
 // error occured and the process was not successfully launched.
-bool CdDevice::recordDao(Gtk::Window &parent, TocEdit *tocEdit, int simulate, int multiSession,
-                         int speed, int eject, int reload, int buffer, int overburn)
+bool CdDevice::recordDao(TocEdit *tocEdit, const RecordOptions &options)
 {
+    const int simulate = options.simulate;
+    const int multiSession = options.multiSession;
+    const int speed = options.speed;
+    const int eject = options.eject;
+    const int reload = options.reload;
+    const int buffer = options.buffer;
+    const int overburn = options.overburn;
+
     std::string tocFileName;
     std::vector<std::string> args;
     char devname[30];
@@ -746,6 +753,11 @@ bool CdDevice::recordDao(Gtk::Window &parent, TocEdit *tocEdit, int simulate, in
     // waits for the drive and reports a meaningful error.
     if (busy())
         return false;
+
+    if (simulate != 0 && simulate != 1) {
+        log_message(-3, "recordDao: invalid simulate mode %d", simulate);
+        return false;
+    }
 
     try {
         auto tempPath = std::filesystem::temp_directory_path();
@@ -813,15 +825,20 @@ bool CdDevice::recordDao(Gtk::Window &parent, TocEdit *tocEdit, int simulate, in
     process_ = PROCESS_MONITOR->start(execName.c_str(), args, remoteFdArgNum);
 
     if (process_ != NULL) {
-        setStatus(DEV_RECORDING);
+        // Set the action first: status listeners may look at it.
         action_ = A_RECORD;
+        progressStatusChanged_ = 0;
+        progressStatus_ = progressTrack_ = progressTotal_ = progressTrackRelative_ = 0;
+        progressBufferFill_ = progressWriterFill_ = 0;
 
-        std::string cmdline;
+        commandLine_.clear();
         for (auto &c : args) {
-            cmdline += c;
-            cmdline += " ";
+            if (!commandLine_.empty())
+                commandLine_ += " ";
+            commandLine_ += c;
         }
-        PROGRESS_POOL->start(parent, this, cmdline);
+        log_message(1, "Running: %s", commandLine_.c_str());
+        setStatus(DEV_RECORDING);
 
         if (process_->commFd() >= 0) {
             Glib::signal_io().connect(
@@ -869,8 +886,8 @@ void CdDevice::progress(int *status, int *totalTracks, int *track, int *trackPro
 // Starts a 'cdrdao' for reading whole cd.
 // Return: 0: OK, process succesfully launched
 //         1: error occured
-int CdDevice::extractDao(Gtk::Window &parent, const std::string &tocFile,
-                         const std::string &dataFile, int correction, int readSubChanMode)
+int CdDevice::extractDao(const std::string &tocFile, const std::string &dataFile, int correction,
+                         int readSubChanMode)
 {
     std::vector<std::string> args;
     int n = 0;
@@ -917,15 +934,19 @@ int CdDevice::extractDao(Gtk::Window &parent, const std::string &tocFile,
     process_ = PROCESS_MONITOR->start(execName, args, remoteFdArgNum);
 
     if (process_) {
-        setStatus(DEV_READING);
         action_ = A_READ;
+        progressStatusChanged_ = 0;
+        progressStatus_ = progressTrack_ = progressTotal_ = progressTrackRelative_ = 0;
+        progressBufferFill_ = progressWriterFill_ = 0;
 
-        std::string cmdline;
+        commandLine_.clear();
         for (auto &c : args) {
-            cmdline += c;
-            cmdline += " ";
+            if (!commandLine_.empty())
+                commandLine_ += " ";
+            commandLine_ += c;
         }
-        PROGRESS_POOL->start(parent, this, cmdline, false, false);
+        log_message(1, "Running: %s", commandLine_.c_str());
+        setStatus(DEV_READING);
 
         if (process_->commFd() >= 0) {
             Glib::signal_io().connect(

@@ -25,6 +25,7 @@
 class TocEdit;
 class RecordTocSource;
 class RecordCDTarget;
+#include "CdDevice.h"
 
 class RecordTocDialog : public Gtk::Window
 {
@@ -33,6 +34,12 @@ class RecordTocDialog : public Gtk::Window
 
     void start(Gtk::Window *parent);
     void update(unsigned long level);
+
+    // Emitted once a recording process was successfully started on the
+    // device, with the options the user chose. For simulate mode 2 the
+    // process started is the simulation; the receiver must start the write
+    // (see CdDevice::RecordOptions) when it succeeds.
+    sigc::signal<void(CdDevice *, const CdDevice::RecordOptions &)> signalRecordStarted;
 
   private:
     RecordTocSource *TocSource;
