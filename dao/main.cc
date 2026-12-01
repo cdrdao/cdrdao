@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <cstring>
 #include <fstream>
+#include <vector>
 
 #include "cdrdao.h"
 #include "trackdb/log.h"
@@ -31,6 +32,7 @@ int main(int argc, char **argv)
 {
     int exitCode = 0;
     Toc *toc = NULL;
+    std::vector<Session> sessions; // parsed toc files / ISO images, own their tocs
     std::shared_ptr<ScsiIf> cdrScsi;
     std::shared_ptr<ScsiIf> srcCdrScsi;
     CdrDriver *cdr = NULL;
@@ -118,36 +120,13 @@ int main(int argc, char **argv)
     //   Parse and check the toc file
     // ---------------------------------------------------------------------
     if (options.commandInfo.tocParse) {
-
-        // Parse TOC file
-        toc = Toc::read(*options.tocFile);
-
-        if (options.remoteMode) {
-            unlink(options.tocFile->c_str());
-        }
-
-        // Check and resolve input files paths
-        if (!toc || !toc->resolveFilenames(options.tocFile->c_str())) {
+        // One toc file or ISO image per session
+        if (cdrdao.loadSessions(options, sessions) != 0) {
             exitCode = 1;
             goto fail;
         }
 
-        if (!toc->convertFilesToWav()) {
-            log_message(-2, "Could not decode audio files from toc file \"%s\".",
-                        options.tocFile->c_str());
-            exitCode = 1;
-            goto fail;
-        }
-
-        toc->recomputeLength();
-
-        if (options.commandInfo.tocCheck) {
-            if (cdrdao.checkToc(toc, options.force) != 0) {
-                log_message(-2, "Toc file \"%s\" is inconsistent.", options.tocFile->c_str());
-                exitCode = 1;
-                goto fail;
-            }
-        }
+        toc = sessions.front().toc.get();
     }
 
     // ---------------------------------------------------------------------
@@ -265,23 +244,18 @@ int main(int argc, char **argv)
         break;
 
     case SHOW_TOC:
-        cdrdao.showToc(toc, options);
-        if (toc->check() > 1) {
-            log_message(-2, "Toc file \"%s\" is inconsistent.", options.tocFile->c_str());
-        }
+        cdrdao.showSessions(sessions, options);
         break;
 
     case TOC_INFO:
-        cdrdao.showTocInfo(toc, *options.tocFile);
-        if (toc->check() > 1) {
-            log_message(-2, "Toc file \"%s\" is inconsistent.", options.tocFile->c_str());
-        }
+        cdrdao.showSessionsInfo(sessions);
         break;
 
     case TOC_SIZE:
-        cdrdao.showTocSize(toc, *options.tocFile);
-        if (toc->check() > 1) {
-            log_message(-2, "Toc file \"%s\" is inconsistent.", options.tocFile->c_str());
+        cdrdao.showSessionsSize(sessions);
+        for (const auto &s : sessions) {
+            if (s.toc->check() > 1)
+                log_message(-2, "Toc file \"%s\" is inconsistent.", s.filename.c_str());
         }
         break;
 
@@ -346,6 +320,11 @@ int main(int argc, char **argv)
         break;
 
     case MSINFO:
+        if (!sessions.empty()) {
+            exitCode = cdrdao.showOfflineMultiSessionInfo(sessions);
+            break;
+        }
+
         switch (cdrdao.showMultiSessionInfo(di)) {
         case 0:
             log_message(2, "msinfo: Session is appendable");
@@ -377,15 +356,6 @@ int main(int argc, char **argv)
         }
         log_message(1, "Reading toc data...");
 
-        if (options.tocFile.has_value()) {
-            if (access(options.tocFile->c_str(), R_OK) == 0) {
-                log_message(-2, "File \"%s\" exists, will not overwrite.",
-                            options.tocFile->c_str());
-                exitCode = 1;
-                goto fail;
-            }
-        }
-
         cdr->subChanReadMode(options.readSubchanMode);
         cdr->rawDataReading(options.readRaw);
         cdr->mode2Mixed(options.mode2Mixed);
@@ -396,36 +366,12 @@ int main(int argc, char **argv)
 
         cdr->force(options.force);
 
-        if ((toc = cdr->readDiskToc(options.session, (options.dataFilename == NULL)
-                                                         ? "data.wav"
-                                                         : options.dataFilename)) == NULL) {
-            cdr->rezeroUnit(0);
+        if (cdrdao.readSessions(options, cdr, false) != 0) {
             exitCode = 1;
             goto fail;
-        } else {
-            cdr->rezeroUnit(0);
-
-            if (options.withCddb) {
-                if (cdrdao.readCddb(options, toc) == 0) {
-                    log_message(2, "CD-TEXT data was added to toc-file.");
-                }
-            }
-
-            if (options.tocFile.has_value()) {
-                std::ofstream out(*options.tocFile);
-                if (!out) {
-                    log_message(-2, "Cannot open \"%s\" for writing: %s", options.tocFile->c_str(),
-                                strerror(errno));
-                    exitCode = 1;
-                    goto fail;
-                }
-                toc->print(out, cdrdao.filePrintParams);
-            } else {
-                toc->print(std::cout, cdrdao.filePrintParams);
-            }
-
-            log_message(1, "Reading of toc data finished successfully.");
         }
+
+        log_message(1, "Reading of toc data finished successfully.");
         break;
 
     case READ_CD:
@@ -435,12 +381,6 @@ int main(int argc, char **argv)
             goto fail;
         }
         log_message(1, "Reading toc and track data...");
-
-        if (access(options.tocFile->c_str(), R_OK) == 0) {
-            log_message(-2, "File \"%s\" exists, will not overwrite.", options.tocFile->c_str());
-            exitCode = 1;
-            goto fail;
-        }
 
         cdr->subChanReadMode(options.readSubchanMode);
         cdr->rawDataReading(options.readRaw);
@@ -455,31 +395,9 @@ int main(int argc, char **argv)
         cdr->remote(options.remoteMode, options.remoteFd);
         cdr->force(options.force);
 
-        toc = cdr->readDisk(options.session,
-                            (options.dataFilename == NULL) ? "data.bin" : options.dataFilename);
-
-        if (toc == NULL) {
-            cdr->rezeroUnit(0);
+        if (cdrdao.readSessions(options, cdr, true) != 0) {
             exitCode = 1;
             goto fail;
-        }
-        cdr->rezeroUnit(0);
-
-        if (options.withCddb) {
-            if (cdrdao.readCddb(options, toc) == 0) {
-                log_message(2, "CD-TEXT data was added to toc-file.");
-            }
-        }
-
-        {
-            std::ofstream out(*options.tocFile);
-            if (!out) {
-                log_message(-2, "Cannot open \"%s\" for writing: %s", options.tocFile->c_str(),
-                            strerror(errno));
-                exitCode = 1;
-                goto fail;
-            }
-            toc->print(out, cdrdao.filePrintParams);
         }
 
         log_message(1, "Reading of toc and track data finished successfully.");
@@ -491,121 +409,9 @@ int main(int argc, char **argv)
         // fall through
 
     case SIMULATE:
-        if (di->valid.empty && !di->empty && (!di->valid.append || !di->append)) {
-            log_message(-2, "Inserted disk is not empty and not appendable.");
+        if (cdrdao.writeSessions(options, cdr, sessions) != 0) {
             exitCode = 1;
             goto fail;
-        }
-
-        if (toc->length().lba() > di->capacity) {
-            log_message((options.overburn ? -1 : -2),
-                        "Length of toc (%s, %ld blocks) exceeds capacity ", toc->length().str(),
-                        toc->length().lba());
-            log_message(0, "of CD-R (%s, %ld blocks).", Msf(di->capacity).str(), di->capacity);
-
-            if (options.overburn) {
-                log_message(-1, "Ignored because of option '--overburn'.");
-                log_message(-1, "Some drives may fail to record this toc.");
-            } else {
-                log_message(-2, "Please use option '--overburn' to start"
-                                "recording anyway.");
-                exitCode = 1;
-                goto fail;
-            }
-        }
-
-        if (options.multiSession) {
-            if (cdr->multiSession(1) != 0) {
-                log_message(-2, "This driver does not support "
-                                "multi session discs.");
-                exitCode = 1;
-                goto fail;
-            }
-        }
-
-        if (options.writingSpeed >= 0) {
-            if (cdr->speed(options.writingSpeed) != 0) {
-                log_message(-2, "Writing speed %d not supported by device.", options.writingSpeed);
-                exitCode = 1;
-                goto fail;
-            }
-        }
-
-        cdr->bufferUnderRunProtection(options.bufferUnderrunProtection);
-        cdr->writeSpeedControl(options.writeSpeedControl);
-
-        cdr->force(options.force);
-        cdr->remote(options.remoteMode, options.remoteFd);
-
-        switch (cdr->checkToc(toc)) {
-        case 0: // OK
-            break;
-        case 1: // warning
-            if (!options.force && !options.remoteMode) {
-                log_message(-2,
-                            "Toc-file \"%s\" may create undefined "
-                            "results.",
-                            options.tocFile->c_str());
-                log_message(-2, "Use option --force to use it anyway.");
-                exitCode = 1;
-                goto fail;
-            }
-            break;
-        default: // error
-            log_message(-2, "Toc-file \"%s\" is not suitable for this drive.",
-                        options.tocFile->c_str());
-            exitCode = 1;
-            goto fail;
-            break;
-        }
-
-        log_message(1, "Starting write ");
-        if (cdr->simulate()) {
-            log_message(1, "simulation ");
-        }
-        log_message(1, "at speed %d...", cdr->speed());
-        if (cdr->multiSession() != 0) {
-            log_message(1, "Using multi session mode.");
-        }
-
-        if (options.pause) {
-            log_message(1, "Pausing 10 seconds - hit CTRL-C to abort.");
-            sleep(10);
-        }
-
-        log_message(2, "Process can be aborted with QUIT signal "
-                       "(usually CTRL-\\).");
-        if (cdr->preventMediumRemoval(1) != 0) {
-            exitCode = 1;
-            goto fail;
-        }
-
-        if (writeDiskAtOnce(toc, cdr, options.fifoBuffers, options.swap, 0, 0) != 0) {
-            if (cdr->simulate()) {
-                log_message(-2, "Simulation failed.");
-            } else {
-                log_message(-2, "Writing failed.");
-            }
-            cdr->preventMediumRemoval(0);
-            cdr->rezeroUnit(0);
-            exitCode = 1;
-            goto fail;
-        }
-
-        if (cdr->simulate()) {
-            log_message(1, "Simulation finished successfully.");
-        } else {
-            log_message(1, "Writing finished successfully.");
-        }
-
-        cdr->rezeroUnit(0);
-        if (cdr->preventMediumRemoval(0) != 0) {
-            exitCode = 1;
-            goto fail;
-        }
-
-        if (options.eject) {
-            cdr->loadUnload(1);
         }
         break;
 
@@ -745,6 +551,7 @@ fail:
     if (delSrcDevice)
         delete srcCdr;
 
-    delete toc;
+    if (sessions.empty())
+        delete toc;
     exit(exitCode);
 }

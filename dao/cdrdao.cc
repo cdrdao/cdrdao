@@ -13,6 +13,7 @@
 #include <pwd.h>
 #endif
 #include <signal.h>
+#include <fstream>
 #include <sstream>
 #include <vector>
 #include <cassert>
@@ -21,6 +22,7 @@
 
 #include "cdrdao.h"
 #include "dao.h"
+#include "GenericMMC.h"
 #include "trackdb/log.h"
 #include "trackdb/TempFileManager.h"
 #include "trackdb/Toc.h"
@@ -38,20 +40,20 @@ std::vector<cmdStruct> cmdInfo = {{BLANK, "blank", NEED_CDRW_W, 0, 0, 1, 0},
                                   {DISK_INFO, "disk-info", NEED_CDR_R, 0, 0, 1, 0},
                                   {EJECT, "eject", NEED_CDR_R, 0, 0, 0, 0},
                                   {DRIVE_INFO, "drive-info", NEED_CDR_R, 0, 0, 1, 0},
-                                  {MSINFO, "msinfo", NEED_CDR_R, 0, 0, 1, 0},
+                                  {MSINFO, "msinfo", NEED_CDR_R, 0, 0, 1, 1, 1},
                                   {READ_CD, "read-cd", NEED_CDR_R, 1, 0, 1, 0},
                                   {READ_CDDB, "read-cddb", NO_DEVICE, 1, 1, 0, 0},
                                   {READ_TEST, "read-test", NO_DEVICE, 1, 1, 1, 0},
                                   {READ_TOC, "read-toc", NEED_CDR_R, 0, 0, 1, 1},
-                                  {SIMULATE, "simulate", NEED_CDR_W, 1, 1, 1, 0},
+                                  {SIMULATE, "simulate", NEED_CDR_W, 1, 1, 1, 0, 1},
                                   {SHOW_DATA, "show-data", NO_DEVICE, 1, 1, 1, 0},
-                                  {SHOW_TOC, "show-toc", NO_DEVICE, 1, 1, 0, 0},
+                                  {SHOW_TOC, "show-toc", NO_DEVICE, 1, 1, 0, 0, 1},
                                   {SCAN_BUS, "scanbus", NO_DEVICE, 0, 0, 1, 0},
-                                  {TOC_INFO, "toc-info", NO_DEVICE, 1, 1, 1, 0},
-                                  {TOC_SIZE, "toc-size", NO_DEVICE, 1, 1, 1, 0},
+                                  {TOC_INFO, "toc-info", NO_DEVICE, 1, 1, 1, 0, 1},
+                                  {TOC_SIZE, "toc-size", NO_DEVICE, 1, 1, 1, 0, 1},
                                   {UNLOCK, "unlock", NEED_CDR_R, 0, 0, 1, 0},
                                   {SHOW_VERSION, "version", NO_DEVICE, 0, 0, 0, 0},
-                                  {WRITE, "write", NEED_CDR_W, 1, 1, 1, 0}};
+                                  {WRITE, "write", NEED_CDR_W, 1, 1, 1, 0, 1}};
 
 DaoCommandLine::DaoCommandLine()
     : eject(false), swap(false), multiSession(false), fastToc(false), pause(false), readRaw(false),
@@ -67,6 +69,8 @@ DaoCommandLine::DaoCommandLine()
     writingSpeed = -1;
     verbose = 2;
     session = 1;
+    sessionGiven = false;
+    allSessions = false;
     pause = true;
     mode2Mixed = true;
     remoteFd = -1;
@@ -91,7 +95,7 @@ DaoCommandLine::DaoCommandLine()
 void DaoCommandLine::printUsage()
 {
     if (!command.has_value()) {
-        log_message(0, "\nUsage: %s <command> [options] [toc-file]", progName);
+        log_message(0, "\nUsage: %s <command> [options] [toc-file...]", progName);
         log_message(0, "command:\n"
                        "  show-toc   - prints out toc and exits\n"
                        "  toc-info   - prints out short toc-file summary\n"
@@ -125,7 +129,7 @@ void DaoCommandLine::printUsage()
     switch (command.value()) {
 
     case SHOW_TOC:
-        log_message(0, "\nUsage: %s show-toc [options] toc-file", progName);
+        log_message(0, "\nUsage: %s show-toc [options] toc-file|iso-image...", progName);
         log_message(0, "options:\n"
                        "  -v #                    - sets verbose level\n"
                        "  --no-utf8               - don't show CD-TEXT as UTF-8\n");
@@ -159,7 +163,7 @@ void DaoCommandLine::printUsage()
         break;
 
     case SIMULATE:
-        log_message(0, "\nUsage: %s simulate [options] toc-file", progName);
+        log_message(0, "\nUsage: %s simulate [options] toc-file|iso-image...", progName);
         log_message(0,
                     "options:\n"
                     "  --device [proto:]{<x,y,z>|device} - sets SCSI device of CD-writer\n"
@@ -185,7 +189,7 @@ void DaoCommandLine::printUsage()
         break;
 
     case WRITE:
-        log_message(0, "\nUsage: %s write [options] toc-file", progName);
+        log_message(0, "\nUsage: %s write [options] toc-file|iso-image...", progName);
         log_message(0,
                     "options:\n"
                     "  --device [proto:]{<x,y,z>|device} - sets SCSI device of CD-writer\n"
@@ -224,6 +228,7 @@ void DaoCommandLine::printUsage()
                     "  --driver <id>    - force usage of specified driver for source device\n"
                     "  --datafile <filename>   - name of data file placed in toc-file\n"
                     "  --session #             - select session\n"
+                    "  --all-sessions          - read all sessions, session N to <name>.sN.toc\n"
                     "  --fast-toc              - do not extract pre-gaps and index marks\n"
                     "  --read-raw              - select raw sectors modes for data tracks\n"
                     "  --no-mode2-mixed        - don't switch to mode2_mixed\n"
@@ -270,6 +275,7 @@ void DaoCommandLine::printUsage()
                     "options:\n"
                     "  --datafile <filename>   - name of data file placed in toc-file\n"
                     "  --session #             - select session\n"
+                    "  --all-sessions          - read all sessions, session N to <name>.sN.toc\n"
                     "  --fast-toc              - do not extract pre-gaps and index marks\n"
                     "  --read-raw              - read raw data sectors (including L-EC data)\n"
                     "  --no-mode2-mixed        - don't switch to mode2_mixed\n"
@@ -291,13 +297,13 @@ void DaoCommandLine::printUsage()
         break;
 
     case TOC_INFO:
-        log_message(0, "\nUsage: %s toc-info [options] toc-file", progName);
+        log_message(0, "\nUsage: %s toc-info [options] toc-file|iso-image...", progName);
         log_message(0, "options:\n"
                        "  -v #                    - sets verbose level\n");
         break;
 
     case TOC_SIZE:
-        log_message(0, "\nUsage: %s toc-size [options] toc-file", progName);
+        log_message(0, "\nUsage: %s toc-size [options] toc-file|iso-image...", progName);
         log_message(0, "options:\n"
                        "  -v #                    - sets verbose level\n");
         break;
@@ -364,7 +370,7 @@ void DaoCommandLine::printUsage()
                "  --on-the-fly            - perform on-the-fly copy, no image file is created\n"
                "  --datafile <filename>   - name of temporary data file\n"
                "  --buffers #             - sets fifo buffer size (min. 10)\n"
-               "  --session #             - select session\n"
+               "  --session #             - copy only this session (default: all)\n"
                "  --fast-toc              - do not extract pre-gaps and index marks\n"
                "  --read-subchan <mode>   - defines sub-channel reading mode\n"
                "                            <mode> = rw | rw_raw\n"
@@ -396,7 +402,7 @@ void DaoCommandLine::printUsage()
         break;
 
     case MSINFO:
-        log_message(0, "\nUsage: %s msinfo [options]", progName);
+        log_message(0, "\nUsage: %s msinfo [options] [toc-file|iso-image...]", progName);
         log_message(0, "options:\n"
                        "  --device [proto:]{<x,y,z>|device} - sets SCSI device of CD-writer\n"
                        "  --driver <id>           - force usage of specified driver\n"
@@ -750,6 +756,8 @@ int DaoCommandLine::parseCmdLine(int argc, char **argv, Settings *settings)
                 printQuery = true;
             } else if (strcmp((*argv) + 2, "multi") == 0) {
                 multiSession = true;
+            } else if (strcmp((*argv) + 2, "all-sessions") == 0) {
+                allSessions = true;
             } else if (strcmp((*argv) + 2, "simulate") == 0) {
                 writeSimulate = true;
             } else if (strcmp((*argv) + 2, "fast-toc") == 0) {
@@ -820,6 +828,7 @@ int DaoCommandLine::parseCmdLine(int argc, char **argv, Settings *settings)
                     return 1;
                 } else {
                     session = atoi(argv[1]);
+                    sessionGiven = true;
                     argc--, argv++;
                     if (session < 1) {
                         log_message(-2, "Illegal session number: %d", session);
@@ -935,22 +944,28 @@ int DaoCommandLine::parseCmdLine(int argc, char **argv, Settings *settings)
         argc--, argv++;
     }
 
-    if (commandInfo.optionalTocFile) {
-        if (argc > 1) {
-            log_message(-2, "Expecting only one toc-file.");
-            return 1;
-        } else if (argc == 1) {
-            tocFile = *argv;
-        }
-    } else if (commandInfo.needTocFile) {
-        if (argc < 1) {
-            log_message(-2, "Missing toc-file.");
-            return 1;
-        } else if (argc > 1) {
-            log_message(-2, "Expecting only one toc-file.");
-            return 1;
-        }
-        tocFile = *argv;
+    if (commandInfo.needTocFile && argc < 1) {
+        log_message(-2, "Missing toc-file.");
+        return 1;
+    }
+
+    if (argc > 1 && !commandInfo.multipleTocFiles) {
+        log_message(-2, "Expecting only one toc-file.");
+        return 1;
+    }
+
+    for (; argc > 0; argc--, argv++)
+        tocFiles.push_back(*argv);
+
+    if (!tocFiles.empty())
+        tocFile = tocFiles.front();
+
+    // 'msinfo' with toc files computes the session layout offline, without
+    // a drive.
+    if (command == MSINFO && !tocFiles.empty()) {
+        commandInfo.requiredDevice = NO_DEVICE;
+        commandInfo.tocParse = true;
+        commandInfo.tocCheck = false;
     }
 
     return 0;
@@ -1566,14 +1581,609 @@ int Cdrdao::checkToc(const Toc *toc, bool force)
     return ret;
 }
 
+// ---------------------------------------------------------------------------
+//   Multi-session support: one toc file or ISO image per session.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+// Blocks between the end of a session's data area and the start of the next
+// session's first track: lead-out (6750 blocks after the first session of a
+// disc, 2250 after later ones), lead-in of the next session (4500) and the
+// pre-gap of its first track (150).
+long sessionGap(bool firstOnDisc)
+{
+    return (firstOnDisc ? 6750 : 2250) + 4500 + 150;
+}
+
+} // namespace
+
+long Session::length() const
+{
+    if (toc)
+        return toc->length().lba();
+
+    // ISO images are padded to the minimum track length.
+    return iso ? std::max(iso->sectors(), 300L) : 0;
+}
+
+// Parses all toc files / ISO images of the command line.
+// Return: 0: OK, 1: error
+int Cdrdao::loadSessions(DaoCommandLine &opts, std::vector<Session> &sessions)
+{
+    for (const auto &file : opts.tocFiles) {
+        Session s;
+        s.filename = file;
+
+        if (IsoImage::probe(file)) {
+            if (opts.command == READ_CDDB || opts.command == SHOW_DATA) {
+                log_message(-2, "%s: ISO images are not supported by this command.", file.c_str());
+                return 1;
+            }
+
+            std::string err;
+            s.iso = std::make_unique<IsoImage>();
+
+            if (!s.iso->open(file, err)) {
+                log_message(-2, "%s: %s", file.c_str(), err.c_str());
+                return 1;
+            }
+
+            log_message(3, "%s: ISO9660 image \"%s\", %ld blocks, built for LBA %ld.", file.c_str(),
+                        s.iso->volumeId().c_str(), s.iso->sectors(), s.iso->baseLba());
+
+            // Placeholder toc that records the image where it was built
+            // for. Replaced once the session start address is known.
+            s.startLba = s.iso->baseLba();
+            s.toc = s.iso->makeToc(s.startLba, err);
+
+            if (!s.toc) {
+                log_message(-2, "%s: %s", file.c_str(), err.c_str());
+                return 1;
+            }
+        } else {
+            s.toc.reset(Toc::read(file));
+
+            if (opts.remoteMode)
+                unlink(file.c_str());
+
+            // Check and resolve input files paths
+            if (!s.toc || !s.toc->resolveFilenames(file.c_str()))
+                return 1;
+
+            if (!s.toc->convertFilesToWav()) {
+                log_message(-2, "Could not decode audio files from toc file \"%s\".", file.c_str());
+                return 1;
+            }
+
+            s.toc->recomputeLength();
+
+            if (opts.commandInfo.tocCheck) {
+                if (checkToc(s.toc.get(), opts.force) != 0) {
+                    log_message(-2, "Toc file \"%s\" is inconsistent.", file.c_str());
+                    return 1;
+                }
+            }
+        }
+
+        sessions.push_back(std::move(s));
+    }
+
+    // All sessions but the last are followed by another session. The disc's
+    // TOC type is taken from the first session, and must be CD-ROM XA for a
+    // multi-session disc (Blue Book).
+    for (size_t i = 0; i + 1 < sessions.size(); i++) {
+        Toc *toc = sessions[i].toc.get();
+
+        if (toc->tocType() == Toc::Type::CD_DA) {
+            log_message(-1,
+                        "%s: Using TOC type CD_ROM_XA instead of CD_DA, as required for "
+                        "multi-session discs.",
+                        sessions[i].filename.c_str());
+            toc->tocType(Toc::Type::CD_ROM_XA);
+        }
+    }
+
+    layoutSessions(sessions, 0, 0, true);
+
+    return 0;
+}
+
+// Computes the start address of sessions[first..] when sessions[first]
+// starts at 'startLba'. 'firstOnDisc' is true if sessions[first] is the
+// first session of the disc.
+void Cdrdao::layoutSessions(std::vector<Session> &sessions, size_t first, long startLba,
+                            bool firstOnDisc)
+{
+    for (size_t i = first; i < sessions.size(); i++) {
+        sessions[i].startLba = startLba;
+        startLba += sessions[i].length() + sessionGap(firstOnDisc && i == first);
+    }
+}
+
+// Builds the tocs of ISO image sessions[first..] for their start address,
+// relocating the images where needed.
+// Return: 0: OK, 1: error
+int Cdrdao::prepareIsoSessions(std::vector<Session> &sessions, size_t first)
+{
+    for (size_t i = first; i < sessions.size(); i++) {
+        Session &s = sessions[i];
+
+        if (!s.iso)
+            continue;
+
+        if (s.iso->baseLba() != s.startLba) {
+            log_message(2, "%s: Relocating ISO image from LBA %ld to LBA %ld (%zu addresses).",
+                        s.filename.c_str(), s.iso->baseLba(), s.startLba,
+                        s.iso->nofAddressFields());
+        }
+
+        std::string err;
+        auto toc = s.iso->makeToc(s.startLba, err);
+
+        if (!toc) {
+            log_message(-2, "%s: Cannot relocate ISO image to LBA %ld: %s", s.filename.c_str(),
+                        s.startLba, err.c_str());
+            return 1;
+        }
+
+        s.toc = std::move(toc);
+    }
+
+    return 0;
+}
+
+void Cdrdao::showSessions(std::vector<Session> &sessions, DaoCommandLine &options)
+{
+    bool multi = sessions.size() > 1;
+
+    for (size_t i = 0; i < sessions.size(); i++) {
+        const Session &s = sessions[i];
+
+        if (i > 0)
+            printf("\n");
+
+        if (multi) {
+            printf("SESSION %zu: %s\n", i + 1, s.filename.c_str());
+            printf("START LBA: %ld\n", s.startLba);
+        }
+
+        if (s.iso) {
+            printf("ISO9660 IMAGE: \"%s\", %ld blocks, built for LBA %ld",
+                   s.iso->volumeId().c_str(), s.iso->sectors(), s.iso->baseLba());
+            if (s.iso->baseLba() != s.startLba)
+                printf(", relocated to LBA %ld", s.startLba);
+            printf("\n");
+        }
+
+        showToc(s.toc.get(), options);
+
+        if (s.toc->check() > 1) {
+            log_message(-2, "Toc file \"%s\" is inconsistent.", s.filename.c_str());
+        }
+    }
+}
+
+void Cdrdao::showSessionsInfo(std::vector<Session> &sessions)
+{
+    for (const auto &s : sessions) {
+        showTocInfo(s.toc.get(), s.filename);
+
+        if (s.toc->check() > 1)
+            log_message(-2, "Toc file \"%s\" is inconsistent.", s.filename.c_str());
+    }
+
+    if (sessions.size() > 1) {
+        const Session &last = sessions.back();
+        long end = last.startLba + last.length();
+
+        printf("%zu sessions, data ends at %s, %ld blocks including session overhead\n",
+               sessions.size(), Msf(end).str(), end);
+    }
+}
+
+void Cdrdao::showSessionsSize(std::vector<Session> &sessions)
+{
+    if (sessions.size() == 1) {
+        showTocSize(sessions[0].toc.get(), sessions[0].filename);
+    } else {
+        const Session &last = sessions.back();
+        printf("%ld\n", last.startLba + last.length());
+    }
+}
+
+// 'msinfo' with toc files: prints the multi-session info a blank disc would
+// have after writing the given sessions, as "last-session-start,next-session-
+// start" (the value for 'mkisofs -C').
+int Cdrdao::showOfflineMultiSessionInfo(std::vector<Session> &sessions)
+{
+    const Session &last = sessions.back();
+    long next = last.startLba + last.length() + sessionGap(sessions.size() == 1);
+
+    printf("%ld,%ld\n", last.startLba, next);
+    return 0;
+}
+
+// Name of the file for 'session' when reading several sessions: session 1
+// keeps 'name', session N inserts ".sN" before the extension.
+static std::string sessionFilename(const std::string &name, int session)
+{
+    if (session == 1 || name == "-")
+        return name;
+
+    std::string tag = ".s" + std::to_string(session);
+    size_t slash = name.find_last_of("/\\");
+    size_t dot = name.find_last_of('.');
+
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash) || dot == 0 ||
+        (slash != std::string::npos && dot == slash + 1))
+        return name + tag;
+
+    return name.substr(0, dot) + tag + name.substr(dot);
+}
+
+// Lists the source disc's sessions that 'copy', 'read-toc --all-sessions' and
+// 'read-cd --all-sessions' handle.
+// Return: 0: OK, 1: error
+int Cdrdao::sourceSessions(DaoCommandLine &opts, CdrDriver *src, std::vector<int> &sessions)
+{
+    bool all = opts.allSessions || (opts.command == COPY_CD && !opts.sessionGiven);
+
+    sessions.clear();
+
+    if (opts.allSessions && opts.sessionGiven) {
+        log_message(-2, "Options --session and --all-sessions cannot be used together.");
+        return 1;
+    }
+
+    if (!all) {
+        sessions.push_back(opts.session);
+        return 0;
+    }
+
+    DiskInfo *di = src->diskInfo();
+    int count = (di != NULL && di->valid.empty && di->sessionCnt > 0) ? di->sessionCnt : 1;
+
+    for (int s = 1; s <= count; s++)
+        sessions.push_back(s);
+
+    if (count > 1)
+        log_message(1, "Source disc has %d sessions.", count);
+
+    return 0;
+}
+
+// 'read-toc' (readData == false) and 'read-cd' (readData == true) for one
+// or all sessions. Return: 0: OK, 1: error
+int Cdrdao::readSessions(DaoCommandLine &opts, CdrDriver *cdr, bool readData)
+{
+    std::vector<int> sessions;
+
+    if (sourceSessions(opts, cdr, sessions) != 0)
+        return 1;
+
+    bool multi = opts.allSessions;
+    std::string dataBase =
+        opts.dataFilename != NULL ? opts.dataFilename : (readData ? "data.bin" : "data.wav");
+    std::vector<std::string> tocFiles;
+
+    // Refuse to overwrite any of the toc files before reading anything.
+    if (opts.tocFile.has_value()) {
+        for (int s : sessions) {
+            std::string name = multi ? sessionFilename(*opts.tocFile, s) : *opts.tocFile;
+
+            if (access(name.c_str(), R_OK) == 0) {
+                log_message(-2, "File \"%s\" exists, will not overwrite.", name.c_str());
+                return 1;
+            }
+            tocFiles.push_back(name);
+        }
+    }
+
+    for (size_t i = 0; i < sessions.size(); i++) {
+        int s = sessions[i];
+        std::string dataFile = multi ? sessionFilename(dataBase, s) : dataBase;
+
+        if (sessions.size() > 1)
+            log_message(1, "Reading session %d of %zu...", s, sessions.size());
+
+        Toc *toc =
+            readData ? cdr->readDisk(s, dataFile.c_str()) : cdr->readDiskToc(s, dataFile.c_str());
+        cdr->rezeroUnit(0);
+
+        if (toc == NULL)
+            return 1;
+
+        std::unique_ptr<Toc> owner(toc);
+
+        // CD-TEXT from CDDB describes the audio session.
+        if (opts.withCddb && (i == 0 || !multi)) {
+            if (readCddb(opts, toc) == 0) {
+                log_message(2, "CD-TEXT data was added to toc-file.");
+            }
+        }
+
+        if (!tocFiles.empty()) {
+            std::ofstream out(tocFiles[i]);
+            if (!out) {
+                log_message(-2, "Cannot open \"%s\" for writing: %s", tocFiles[i].c_str(),
+                            strerror(errno));
+                return 1;
+            }
+            toc->print(out, filePrintParams);
+        } else {
+            if (sessions.size() > 1)
+                std::cout << (i > 0 ? "\n" : "") << "// Session " << s << "\n";
+            toc->print(std::cout, filePrintParams);
+        }
+    }
+
+    if (sessions.size() > 1 && !tocFiles.empty()) {
+        std::string cmd = "cdrdao write";
+        for (const auto &f : tocFiles)
+            cmd += " " + f;
+        log_message(1, "Write the sessions back with: %s", cmd.c_str());
+    }
+
+    return 0;
+}
+
+// Writes all sessions to the disc in 'cdr' (commands 'write' and
+// 'simulate'). Return: 0: OK, 1: error
+int Cdrdao::writeSessions(DaoCommandLine &options, CdrDriver *cdr, std::vector<Session> &sessions)
+{
+    DiskInfo *di = cdr->diskInfo();
+    size_t n = sessions.size();
+
+    if (di->valid.empty && !di->empty && (!di->valid.append || !di->append)) {
+        log_message(-2, "Inserted disk is not empty and not appendable.");
+        return 1;
+    }
+
+    if (n > 1) {
+        if (dynamic_cast<GenericMMC *>(cdr) == NULL || cdr->multiSession(true) != 0) {
+            log_message(-2, "Driver '%s' cannot write multi-session discs.", cdr->driverName());
+            log_message(-2, "Please use the 'generic-mmc' driver.");
+            return 1;
+        }
+    }
+
+    if (options.multiSession) {
+        if (cdr->multiSession(1) != 0) {
+            log_message(-2, "This driver does not support "
+                            "multi session discs.");
+            return 1;
+        }
+    }
+
+    // Session start addresses. Appending to a disc continues after its
+    // last session.
+    bool appending = di->valid.empty && !di->empty;
+    long firstLba = appending ? di->thisSessionLba : 0;
+
+    layoutSessions(sessions, 0, firstLba, !appending);
+
+    if (prepareIsoSessions(sessions, 0) != 0)
+        return 1;
+
+    const Session &last = sessions.back();
+    long end = last.startLba + last.length();
+
+    if (end > di->capacity) {
+        if (n == 1 && firstLba == 0) {
+            const Toc *toc = last.toc.get();
+            log_message((options.overburn ? -1 : -2),
+                        "Length of toc (%s, %ld blocks) exceeds capacity ", toc->length().str(),
+                        toc->length().lba());
+        } else {
+            log_message((options.overburn ? -1 : -2),
+                        "Last session ends at %s (block %ld), beyond the capacity ", Msf(end).str(),
+                        end);
+        }
+        log_message(0, "of CD-R (%s, %ld blocks).", Msf(di->capacity).str(), di->capacity);
+
+        if (options.overburn) {
+            log_message(-1, "Ignored because of option '--overburn'.");
+            log_message(-1, "Some drives may fail to record this toc.");
+        } else {
+            log_message(-2, "Please use option '--overburn' to start"
+                            "recording anyway.");
+            return 1;
+        }
+    }
+
+    if (options.writingSpeed >= 0) {
+        if (cdr->speed(options.writingSpeed) != 0) {
+            log_message(-2, "Writing speed %d not supported by device.", options.writingSpeed);
+            return 1;
+        }
+    }
+
+    cdr->bufferUnderRunProtection(options.bufferUnderrunProtection);
+    cdr->writeSpeedControl(options.writeSpeedControl);
+
+    cdr->force(options.force);
+    cdr->remote(options.remoteMode, options.remoteFd);
+
+    for (size_t i = 0; i < n; i++) {
+        if (n > 1)
+            cdr->multiSession(i + 1 < n || options.multiSession);
+
+        switch (cdr->checkToc(sessions[i].toc.get())) {
+        case 0: // OK
+            break;
+        case 1: // warning
+            if (!options.force && !options.remoteMode) {
+                log_message(-2,
+                            "Toc-file \"%s\" may create undefined "
+                            "results.",
+                            sessions[i].filename.c_str());
+                log_message(-2, "Use option --force to use it anyway.");
+                return 1;
+            }
+            break;
+        default: // error
+            log_message(-2, "Toc-file \"%s\" is not suitable for this drive.",
+                        sessions[i].filename.c_str());
+            return 1;
+        }
+    }
+
+    log_message(1, "Starting write ");
+    if (cdr->simulate()) {
+        log_message(1, "simulation ");
+    }
+    log_message(1, "at speed %d...", cdr->speed());
+    if (n > 1) {
+        log_message(1, "Writing %zu sessions.", n);
+    } else if (cdr->multiSession() != 0) {
+        log_message(1, "Using multi session mode.");
+    }
+
+    if (options.pause) {
+        log_message(1, "Pausing 10 seconds - hit CTRL-C to abort.");
+        sleep(10);
+    }
+
+    log_message(2, "Process can be aborted with QUIT signal "
+                   "(usually CTRL-\\).");
+    if (cdr->preventMediumRemoval(1) != 0)
+        return 1;
+
+    for (size_t i = 0; i < n; i++) {
+        Session &s = sessions[i];
+        bool keepOpen = i + 1 < n || options.multiSession;
+
+        if (n > 1) {
+            cdr->multiSession(keepOpen);
+            log_message(1, "Session %zu/%zu: %s, starting at LBA %ld%s.", i + 1, n,
+                        s.filename.c_str(), s.startLba, keepOpen ? "" : ", closing the disc");
+        }
+
+        // A simulated session records nothing, so the disc cannot tell the
+        // start of the next session. Use the computed addresses then.
+        if (i > 0 && !cdr->simulate()) {
+            di = cdr->diskInfo();
+
+            if (di == NULL || !di->valid.empty || di->empty || !di->valid.append || !di->append) {
+                log_message(-2, "Disc is not appendable after writing session %zu.", i);
+                cdr->preventMediumRemoval(0);
+                cdr->rezeroUnit(0);
+                return 1;
+            }
+
+            if (di->thisSessionLba != s.startLba) {
+                log_message(-1, "Session %zu starts at LBA %ld instead of the expected LBA %ld.",
+                            i + 1, di->thisSessionLba, s.startLba);
+                layoutSessions(sessions, i, di->thisSessionLba, false);
+
+                if (prepareIsoSessions(sessions, i) != 0) {
+                    cdr->preventMediumRemoval(0);
+                    cdr->rezeroUnit(0);
+                    return 1;
+                }
+            }
+        }
+
+        if (writeDiskAtOnce(s.toc.get(), cdr, options.fifoBuffers, options.swap, 0, 0) != 0) {
+            if (cdr->simulate()) {
+                log_message(-2, "Simulation failed.");
+            } else {
+                log_message(-2, "Writing failed.");
+            }
+            cdr->preventMediumRemoval(0);
+            cdr->rezeroUnit(0);
+            return 1;
+        }
+    }
+
+    if (cdr->simulate()) {
+        log_message(1, "Simulation finished successfully.");
+    } else {
+        log_message(1, "Writing finished successfully.");
+    }
+
+    cdr->rezeroUnit(0);
+    if (cdr->preventMediumRemoval(0) != 0)
+        return 1;
+
+    if (options.eject) {
+        cdr->loadUnload(1);
+    }
+
+    return 0;
+}
+
+// Checks that 'dst' can record the 'count' sessions of a copy.
+// Return: 0: OK, 1: error
+static int checkMultiSessionCopy(DaoCommandLine &opts, CdrDriver *dst, size_t count)
+{
+    if (count < 2)
+        return 0;
+
+    if (dynamic_cast<GenericMMC *>(dst) == NULL || dst->multiSession(true) != 0) {
+        log_message(-2, "Driver '%s' cannot write multi-session discs.", dst->driverName());
+        log_message(-2, "Please use the 'generic-mmc' driver, or copy a single session with "
+                        "option --session.");
+        return 1;
+    }
+
+    dst->multiSession(opts.multiSession);
+    return 0;
+}
+
+// Before writing session 'index' (0 based) of a multi-session copy: leaves
+// the session open unless it is the last one, and checks that it lands
+// where it was on the source disc, so that the absolute addresses stored
+// in data sessions stay valid.
+// Return: 0: OK, 1: error
+static int prepareCopySession(DaoCommandLine &opts, CdrDriver *dst, size_t index, size_t count,
+                              int sessionNr, long srcStartLba)
+{
+    if (count < 2)
+        return 0;
+
+    bool keepOpen = index + 1 < count || opts.multiSession;
+    dst->multiSession(keepOpen);
+
+    log_message(1, "Session %zu/%zu (source session %d)%s.", index + 1, count, sessionNr,
+                keepOpen ? "" : ", closing the disc");
+
+    if (dst->simulate())
+        return 0;
+
+    DiskInfo *di = dst->diskInfo();
+
+    if (index > 0 &&
+        (di == NULL || !di->valid.empty || di->empty || !di->valid.append || !di->append)) {
+        log_message(-2, "Disc is not appendable after writing session %zu.", index);
+        return 1;
+    }
+
+    long dstStart = (di != NULL && di->valid.empty && !di->empty) ? di->thisSessionLba : 0;
+
+    if (srcStartLba >= 0 && dstStart != srcStartLba) {
+        log_message(-1, "Session %zu starts at LBA %ld on the copy but at LBA %ld on the source.",
+                    index + 1, dstStart, srcStartLba);
+        log_message(-1, "File systems in data sessions refer to absolute addresses and may "
+                        "not be readable on the copy.");
+    }
+
+    return 0;
+}
+
 int Cdrdao::copyCd(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst)
 {
     char dataFilenameBuf[50];
     long pid = getpid();
-    Toc *toc;
     int ret = 0;
     DiskInfo *di = NULL;
     int isAppendable = 0;
+    std::vector<int> sessionNrs;
+    std::vector<std::unique_ptr<Toc>> tocs;
+    std::vector<std::string> dataFiles;
+    std::vector<long> startLbas;
 
     if (opts.dataFilename == NULL) {
         // create a unique temporary data file name in current directory
@@ -1581,62 +2191,106 @@ int Cdrdao::copyCd(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst)
         opts.dataFilename = dataFilenameBuf;
     }
 
+    auto removeImages = [&]() {
+        if (opts.keepImage)
+            return;
+        for (const auto &f : dataFiles) {
+            if (unlink(f.c_str()) != 0 && errno != ENOENT)
+                log_message(-2, "Cannot remove CD image file \"%s\": %s", f.c_str(),
+                            strerror(errno));
+        }
+    };
+
+    if (sourceSessions(opts, src, sessionNrs) != 0)
+        return 1;
+
+    size_t count = sessionNrs.size();
+
+    if (checkMultiSessionCopy(opts, dst, count) != 0)
+        return 1;
+
     src->rawDataReading(true);
     src->taoSource(opts.taoSource);
     if (opts.taoSourceAdjust >= 0)
         src->taoSourceAdjust(opts.taoSourceAdjust);
 
-    if ((toc = src->readDisk(opts.session, opts.dataFilename)) == NULL) {
-        unlink(opts.dataFilename);
-        log_message(-2, "Creation of source CD image failed.");
-        return 1;
-    }
+    // Read all sessions first: with a single drive, the source disc is
+    // replaced by the blank one afterwards.
+    for (size_t i = 0; i < count; i++) {
+        int s = sessionNrs[i];
+        std::string dataFile =
+            count > 1 ? sessionFilename(opts.dataFilename, s) : std::string(opts.dataFilename);
 
-    if (opts.withCddb) {
-        if (readCddb(opts, toc) == 0)
-            log_message(2, "CD-TEXT data was added to toc-file.");
-        else
-            log_message(2, "Reading of CD-TEXT data failed - "
-                           "continuing without CD-TEXT data.");
-    }
+        dataFiles.push_back(dataFile);
 
-    if (opts.keepImage) {
-        std::string tocFilename;
+        if (count > 1) {
+            log_message(1, "Reading source session %d of %zu...", s, count);
+            startLbas.push_back(src->sessionStartLba(s));
+        } else {
+            startLbas.push_back(-1);
+        }
 
-        tocFilename = "cd";
-        tocFilename += std::to_string(pid);
-        tocFilename += ".toc";
+        Toc *toc = src->readDisk(s, dataFile.c_str());
 
-        log_message(2, "Keeping created image file \"%s\".", opts.dataFilename);
-        log_message(2, "Corresponding toc-file is written to \"%s\".", tocFilename.c_str());
-
-        toc->write(tocFilename);
-    }
-
-    if (checkToc(toc, opts.force)) {
-        log_message(-3, "Toc created from source CD image is inconsistent.");
-        toc->print(std::cout, errPrintParams);
-        delete toc;
-        return 1;
-    }
-
-    switch (dst->checkToc(toc)) {
-    case 0: // OK
-        break;
-    case 1: // warning
-        if (!opts.force) {
-            log_message(-2, "The toc extracted from the source CD is not suitable for");
-            log_message(-2, "the recorder device and may produce undefined results.");
-            log_message(-2, "Use option --force to use it anyway.");
-            delete toc;
+        if (toc == NULL) {
+            log_message(-2, "Creation of source CD image failed.");
+            bool keep = opts.keepImage;
+            opts.keepImage = false;
+            removeImages();
+            opts.keepImage = keep;
             return 1;
         }
-        break;
-    default: // error
-        log_message(-2, "The toc extracted from the source CD is not suitable for this drive.");
-        delete toc;
-        return 1;
-        break;
+
+        tocs.emplace_back(toc);
+
+        if (opts.withCddb && i == 0) {
+            if (readCddb(opts, toc) == 0)
+                log_message(2, "CD-TEXT data was added to toc-file.");
+            else
+                log_message(2, "Reading of CD-TEXT data failed - "
+                               "continuing without CD-TEXT data.");
+        }
+
+        if (opts.keepImage) {
+            std::string tocFilename = "cd" + std::to_string(pid) + ".toc";
+
+            if (count > 1)
+                tocFilename = sessionFilename(tocFilename, s);
+
+            log_message(2, "Keeping created image file \"%s\".", dataFile.c_str());
+            log_message(2, "Corresponding toc-file is written to \"%s\".", tocFilename.c_str());
+
+            toc->write(tocFilename);
+        }
+
+        if (checkToc(toc, opts.force)) {
+            log_message(-3, "Toc created from source CD image is inconsistent.");
+            toc->print(std::cout, errPrintParams);
+            removeImages();
+            return 1;
+        }
+
+        if (count > 1)
+            dst->multiSession(i + 1 < count || opts.multiSession);
+
+        switch (dst->checkToc(toc)) {
+        case 0: // OK
+            break;
+        case 1: // warning
+            if (!opts.force) {
+                log_message(-2, "The toc extracted from the source CD is not suitable for");
+                log_message(-2, "the recorder device and may produce undefined results.");
+                log_message(-2, "Use option --force to use it anyway.");
+                removeImages();
+                return 1;
+            }
+            break;
+        default: // error
+            log_message(-2, "The toc extracted from the source CD is not suitable for this drive.");
+            removeImages();
+            return 1;
+            break;
+        }
     }
 
     if (src == dst) {
@@ -1650,7 +2304,7 @@ int Cdrdao::copyCd(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst)
     do {
         if ((di = dst->diskInfo()) == NULL) {
             log_message(-2, "Cannot get disk information from recorder device.");
-            delete toc;
+            removeImages();
             return 1;
         }
 
@@ -1669,24 +2323,27 @@ int Cdrdao::copyCd(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst)
     } while (!isAppendable);
 
     if (dst->preventMediumRemoval(1) != 0) {
-        if (!opts.keepImage) {
-            if (unlink(opts.dataFilename) != 0)
-                log_message(-2, "Cannot remove CD image file \"%s\": %s", opts.dataFilename,
-                            strerror(errno));
-        }
-
-        delete toc;
+        removeImages();
         return 1;
     }
 
-    if (writeDiskAtOnce(toc, dst, opts.fifoBuffers, opts.swap, 0, 0) != 0) {
-        if (dst->simulate())
-            log_message(-2, "Simulation failed.");
-        else
-            log_message(-2, "Writing failed.");
+    for (size_t i = 0; i < count && ret == 0; i++) {
+        if (prepareCopySession(opts, dst, i, count, sessionNrs[i], startLbas[i]) != 0) {
+            ret = 1;
+            break;
+        }
 
-        ret = 1;
-    } else {
+        if (writeDiskAtOnce(tocs[i].get(), dst, opts.fifoBuffers, opts.swap, 0, 0) != 0) {
+            if (dst->simulate())
+                log_message(-2, "Simulation failed.");
+            else
+                log_message(-2, "Writing failed.");
+
+            ret = 1;
+        }
+    }
+
+    if (ret == 0) {
         if (dst->simulate())
             log_message(1, "Simulation finished successfully.");
         else
@@ -1702,21 +2359,52 @@ int Cdrdao::copyCd(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst)
         dst->loadUnload(1);
     }
 
-    if (!opts.keepImage) {
-        if (unlink(opts.dataFilename) != 0)
-            log_message(-2, "Cannot remove CD image file \"%s\": %s", opts.dataFilename,
-                        strerror(errno));
-    }
-
-    delete toc;
+    removeImages();
 
     return ret;
 }
 
+// On-the-fly copy of all selected sessions, one session after the other.
 int Cdrdao::copyCdOnTheFly(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst)
+{
+    std::vector<int> sessionNrs;
+
+    if (src == dst)
+        return 1;
+
+    if (sourceSessions(opts, src, sessionNrs) != 0)
+        return 1;
+
+    size_t count = sessionNrs.size();
+
+    if (checkMultiSessionCopy(opts, dst, count) != 0)
+        return 1;
+
+    for (size_t i = 0; i < count; i++) {
+        long srcStart = count > 1 ? src->sessionStartLba(sessionNrs[i]) : -1;
+
+        if (prepareCopySession(opts, dst, i, count, sessionNrs[i], srcStart) != 0)
+            return 1;
+
+        if (copySessionOnTheFly(opts, src, dst, sessionNrs[i], i == 0) != 0)
+            return 1;
+    }
+
+    if (opts.eject) {
+        dst->loadUnload(1);
+    }
+
+    return 0;
+}
+
+// Copies one session on the fly.
+int Cdrdao::copySessionOnTheFly(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst, int session,
+                                bool withCddb)
 {
 #ifdef _WIN32
     (void)opts;
+    (void)session;
+    (void)withCddb;
     (void)src;
     (void)dst;
     log_message(-2, "On-the-fly CD copying is not supported on Windows.");
@@ -1760,13 +2448,13 @@ int Cdrdao::copyCdOnTheFly(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst)
     // automatical selection if the first track's pre-gap
     // is padded with zeros in the created Toc.
 
-    if ((toc = src->readDiskToc(opts.session, "-")) == NULL) {
+    if ((toc = src->readDiskToc(session, "-")) == NULL) {
         log_message(-2, "Creation of source CD toc failed.");
         ret = 1;
         goto fail;
     }
 
-    if (opts.withCddb) {
+    if (opts.withCddb && withCddb) {
         if (readCddb(opts, toc) != 0) {
             ret = 1;
             goto fail;
@@ -1807,8 +2495,8 @@ int Cdrdao::copyCdOnTheFly(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst)
     // not exec on some platforms (macOS IOKit connections do not survive
     // fork()).
     src->onTheFly(pipeFds[1]);
-    reader = std::thread([src, &opts, &readerOk, &pipeFds]() {
-        Toc *readToc = src->readDisk(opts.session, "-");
+    reader = std::thread([src, session, &readerOk, &pipeFds]() {
+        Toc *readToc = src->readDisk(session, "-");
         if (readToc != NULL) {
             readerOk = true;
             delete readToc;
@@ -1860,10 +2548,6 @@ int Cdrdao::copyCdOnTheFly(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst)
 
     if (dst->preventMediumRemoval(0) != 0)
         ret = 1;
-
-    if (ret == 0 && opts.eject) {
-        dst->loadUnload(1);
-    }
 
 fail:
     // Close the read end first, so that a reader still writing to the

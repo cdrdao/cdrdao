@@ -367,6 +367,9 @@ class CdrDriver
     // analyzes the CD structure and reads data
     virtual Toc *readDisk(int session, const char *);
 
+    // returns the LBA of the first track of 'session', or -1 on error
+    long sessionStartLba(int session);
+
     // returns information about inserted medium
     virtual DiskInfo *diskInfo() { return 0; }
 
