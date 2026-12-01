@@ -23,8 +23,10 @@
 #include <string>
 #include <memory.h>
 #include <optional>
+#include <vector>
 
 #include "trackdb/util.h"
+#include "trackdb/IsoImage.h"
 #include "CdrDriver.h"
 
 class Settings;
@@ -99,6 +101,21 @@ struct cmdStruct {
     bool tocCheck;
     // Does the command accepts an optional toc file
     bool optionalTocFile;
+    // Does the command accept several toc files / ISO images (one per session)
+    bool multipleTocFiles;
+};
+
+// One session of a (multi-session) disc, given as a toc/cue file or as a bare
+// ISO9660 image.
+struct Session {
+    std::string filename;
+    std::unique_ptr<Toc> toc;
+    // Set for bare ISO images. 'toc' then records the image at 'startLba'.
+    std::unique_ptr<IsoImage> iso;
+    // Address of the first sector of the session's first track.
+    long startLba = 0;
+
+    long length() const;
 };
 
 struct DaoCommandLine {
@@ -107,6 +124,9 @@ struct DaoCommandLine {
 
     const char *progName;
     std::optional<std::string> tocFile;
+    // All toc files / ISO images of the command line, one per session.
+    // 'tocFile' is the first one.
+    std::vector<std::string> tocFiles;
     std::string driverId;
     std::string sourceDriverId;
     std::string scsiDevice;
@@ -123,6 +143,8 @@ struct DaoCommandLine {
     bool multiSession;
     int verbose;
     int session;
+    bool sessionGiven; // --session was given on the command line
+    bool allSessions;  // --all-sessions
     int fifoBuffers;
     bool fastToc;
     bool pause;
@@ -184,6 +206,20 @@ class Cdrdao
     int checkToc(const Toc *toc, bool force);
     int copyCd(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst);
     int copyCdOnTheFly(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst);
+    int copySessionOnTheFly(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst, int session,
+                            bool withCddb);
+    int sourceSessions(DaoCommandLine &opts, CdrDriver *src, std::vector<int> &sessions);
+    int readSessions(DaoCommandLine &opts, CdrDriver *cdr, bool readData);
+
+    int loadSessions(DaoCommandLine &opts, std::vector<Session> &sessions);
+    static void layoutSessions(std::vector<Session> &sessions, size_t first, long startLba,
+                               bool firstOnDisc);
+    static int prepareIsoSessions(std::vector<Session> &sessions, size_t first);
+    void showSessions(std::vector<Session> &sessions, DaoCommandLine &options);
+    void showSessionsInfo(std::vector<Session> &sessions);
+    void showSessionsSize(std::vector<Session> &sessions);
+    int showOfflineMultiSessionInfo(std::vector<Session> &sessions);
+    int writeSessions(DaoCommandLine &opts, CdrDriver *cdr, std::vector<Session> &sessions);
 
     CdrDriver *selectDriver(DaoCommand, std::shared_ptr<ScsiIf>, const std::string &);
     std::string getDefaultDevice(DaoDeviceType req);

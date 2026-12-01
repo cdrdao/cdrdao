@@ -2256,6 +2256,20 @@ int CdrDriver::checkSubChanReadCaps(TrackData::Mode mode, unsigned long caps)
     return ret;
 }
 
+long CdrDriver::sessionStartLba(int session)
+{
+    int nofTracks = 0;
+    CdToc *cdToc = getToc(session, &nofTracks);
+
+    if (cdToc == NULL)
+        return -1;
+
+    long start = nofTracks > 1 ? cdToc[0].start : -1;
+    delete[] cdToc;
+
+    return start;
+}
+
 // Creates 'Toc' object for inserted CD.
 // session: session that should be analyzed
 // audioFilename: name of audio file that is placed into TOC

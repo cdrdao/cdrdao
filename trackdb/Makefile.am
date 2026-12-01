@@ -37,7 +37,9 @@ libtrackdb_a_SOURCES = \
 	log.h			\
 	log.cc			\
 	TocParser.cc		\
-	TocParser.h
+	TocParser.h		\
+	IsoImage.cc		\
+	IsoImage.h
 
 
 AM_CXXFLAGS = @AO_CFLAGS@
