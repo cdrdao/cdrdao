@@ -3054,12 +3054,14 @@ unsigned char CdrDriver::sessionFormat()
         break;
 
     case Toc::Type::CD_ROM_XA:
-        /* The toc type can only be set to CD_ROM_XA if the session contains
-           at least one data track. Otherwise the toc type must be CD_DA even
-           in multi session mode.
+        /* A single session with only audio tracks is recorded as CD-DA.
+           A session that keeps the disc open is recorded as CD-ROM XA
+           even if it holds only audio. The disc type of a multi-session
+           disc comes from its first session, and a Blue Book (Enhanced CD)
+           disc must have type CD-ROM XA.
          */
         toc_->trackSummary(NULL, &nofMode1Tracks, &nofMode2Tracks);
-        if (nofMode1Tracks + nofMode2Tracks > 0)
+        if (nofMode1Tracks + nofMode2Tracks > 0 || multiSession_)
             ret = 0x20;
         else
             ret = 0x0;

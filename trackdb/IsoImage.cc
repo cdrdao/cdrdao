@@ -357,8 +357,8 @@ bool IsoImage::detectSusp(uint32_t rootExtent)
 
 bool IsoImage::scanVolumeDescriptor(const uint8_t *vd, uint64_t vdOffset, bool primary)
 {
-    // Volume space size: the image ends at its start address plus its size.
-    if (!addField(vdOffset + 80, BOTH32))
+    // Volume space size, rewritten as start address plus image size.
+    if (!addField(vdOffset + 80, VOLUME_SIZE))
         return false;
 
     uint32_t ptSize = le32(vd + 132);
@@ -608,25 +608,27 @@ bool IsoImage::patchedSectors(long lba, std::map<long, std::vector<uint8_t>> &se
             b[i] = *p;
         }
 
-        int64_t value = (f.second == BE32 ? be32(b) : le32(b)) + delta;
+        int64_t value = f.second == VOLUME_SIZE ? (int64_t)lba + sectors_
+                                                : (f.second == BE32 ? be32(b) : le32(b)) + delta;
 
         if (value < 0 || value > INT32_MAX) {
             error = "address " + std::to_string(value) + " out of range after relocation";
             return false;
         }
 
+        bool both = f.second == BOTH32 || f.second == VOLUME_SIZE;
         uint32_t v = (uint32_t)value;
         uint8_t le[4] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24)};
         uint8_t be[4] = {le[3], le[2], le[1], le[0]};
 
         for (int i = 0; i < 4; i++) {
             uint8_t *p = byte(o + i);
-            uint8_t *q = (f.second == BOTH32) ? byte(o + 4 + i) : p;
+            uint8_t *q = both ? byte(o + 4 + i) : p;
             if (p == NULL || q == NULL) {
                 error = error_;
                 return false;
             }
-            if (f.second == BOTH32) {
+            if (both) {
                 *p = le[i];
                 *q = be[i];
             } else {

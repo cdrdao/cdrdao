@@ -82,7 +82,12 @@ class IsoImage
     enum FieldType {
         BOTH32, // 32 bit little endian followed by 32 bit big endian
         LE32,
-        BE32
+        BE32,
+        // Volume space size (BOTH32). Not an address: mkisofs/genisoimage and
+        // xorriso store the image size here, even with -C x,N. Relocation
+        // sets it to the new start address plus the image size, so that the
+        // volume covers every sector its addresses refer to.
+        VOLUME_SIZE
     };
 
     std::string path_;
