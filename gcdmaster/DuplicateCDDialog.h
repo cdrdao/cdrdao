@@ -48,6 +48,7 @@ class DuplicateCDDialog : public Gtk::Window
 
     Gtk::CheckButton *simulate_cb_;
     Gtk::CheckButton *burn_cb_;
+    Gtk::CheckButton *fastToc_cb_;
     Gtk::DropDown *writeMode_;
     Gtk::Button *startButton_;
     Gtk::Label *hint_;

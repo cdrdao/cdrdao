@@ -1025,6 +1025,9 @@ int CdDevice::duplicateDao(Gtk::Window &parent, CdDevice *readdev, const Duplica
     if (opts.continueOnErrors)
         args.push_back("--continue-on-read-errors");
 
+    if (opts.fastToc)
+        args.push_back("--fast-toc");
+
     switch (opts.subChanReadMode) {
     case 1:
         args.push_back("--read-subchan");

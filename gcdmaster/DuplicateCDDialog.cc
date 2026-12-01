@@ -21,6 +21,7 @@
 #include <gtkmm.h>
 
 #include "CdDevice.h"
+#include "ConfigManager.h"
 #include "DeviceSelector.h"
 #include "DuplicateCDDialog.h"
 #include "MessageBox.h"
@@ -28,6 +29,7 @@
 #include "RecordCDTarget.h"
 #include "guiUpdate.h"
 #include "log.h"
+#include "xcdrdao.h"
 
 // Entries of the write mode drop-down.
 enum { WRITE_MODE_SAO = 0, WRITE_MODE_RAW = 1 };
@@ -68,6 +70,18 @@ DuplicateCDDialog::DuplicateCDDialog()
         col->append(*sourceSelector_);
         readOptions_ = Gtk::make_managed<RecordCDSource>(this);
         col->append(*readOptions_);
+
+        fastToc_cb_ = Gtk::make_managed<Gtk::CheckButton>(_("Fast TOC Scanning"));
+        fastToc_cb_->set_active(CONFIG_MANAGER->getDuplicateFastToc());
+        fastToc_cb_->signal_toggled().connect(
+            [this]() { CONFIG_MANAGER->setDuplicateFastToc(fastToc_cb_->get_active()); });
+        fastToc_cb_->set_tooltip_text(
+            _("Build the TOC of the source disc from its table of contents only, so that "
+              "writing starts within seconds. Otherwise the whole disc is first scanned for "
+              "pre-gaps and index marks, which takes about as long as reading it. Without "
+              "the scan, pauses between tracks are copied as the end of the previous track "
+              "and index marks are lost."));
+        readOptions_->appendOption(*fastToc_cb_);
         columns->append(*col);
     }
 
@@ -290,6 +304,7 @@ void DuplicateCDDialog::startActionConfirmed()
     options.force = readOptions_->getForce();
     options.continueOnErrors = readOptions_->getContinueOnErrors();
     options.raw = writeMode_->get_selected() == WRITE_MODE_RAW;
+    options.fastToc = fastToc_cb_->get_active();
 
     // Attach the progress window to our parent: this dialog is hidden (and
     // deleted) once the process is started.
