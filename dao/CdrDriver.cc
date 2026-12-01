@@ -3321,7 +3321,10 @@ vector<unique_ptr<CdTextItem>> CdrDriver::generateCdTextItems()
     int nofPacks = 0;
     CdTextPack *packs = readCdTextPacks(&nofPacks);
 
-    return processPacks(packs, nofPacks);
+    auto items = processPacks(packs, nofPacks);
+    delete[] packs;
+
+    return items;
 }
 
 // Analyzes CD-TEXT packs and stores read data in given 'Toc' object.
