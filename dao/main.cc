@@ -450,6 +450,7 @@ int main(int argc, char **argv)
             cdr->taoSourceAdjust(options.taoSourceAdjust);
 
         cdr->paranoiaMode(options.paranoiaMode);
+        cdr->continueOnReadErrors(options.continueOnReadErrors);
         cdr->fastTocReading(options.fastToc);
         cdr->remote(options.remoteMode, options.remoteFd);
         cdr->force(options.force);
@@ -649,6 +650,7 @@ int main(int argc, char **argv)
         }
 
         srcCdr->paranoiaMode(options.paranoiaMode);
+        srcCdr->continueOnReadErrors(options.continueOnReadErrors);
         srcCdr->subChanReadMode(options.readSubchanMode);
         srcCdr->fastTocReading(options.fastToc);
         srcCdr->force(options.force);

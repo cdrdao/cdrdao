@@ -167,6 +167,7 @@ class AudioCDProject : public GCDWindow
     std::string opReadDataFile_;
     int opReadCorrection_ = 0;
     int opReadSubChanMode_ = 0;
+    bool opReadContinueOnErrors_ = false;
     std::string opTocFile_;
     std::string opPreviewFile_; // empty: no preview
     unsigned long opPreviewScanned_ = 0;
@@ -189,7 +190,7 @@ class AudioCDProject : public GCDWindow
 
     void startRecordOperation(CdDevice *device, const CdDevice::RecordOptions &options);
     void startReadOperation(CdDevice *device, const std::string &dataFile, int correction,
-                            int subChanMode);
+                            int subChanMode, bool continueOnErrors);
     void readTocDone(Toc *toc);
     void previewScan(bool final);
     void finishDeviceOperation(const Glib::ustring &msg, bool failed);

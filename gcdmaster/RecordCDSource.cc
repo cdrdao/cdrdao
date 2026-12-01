@@ -48,6 +48,9 @@ RecordCDSource::RecordCDSource(Gtk::Window *parent)
     {
         continueOnErrorButton_ = Gtk::make_managed<Gtk::CheckButton>(_("Continue if errors found"));
         continueOnErrorButton_->set_active(false);
+        continueOnErrorButton_->set_tooltip_text(
+            _("Replace audio that cannot be read with silence and keep going. Otherwise "
+              "reading stops at the first unreadable sector."));
         vbox->append(*continueOnErrorButton_);
         ignoreIncorrectTOCButton_ = Gtk::make_managed<Gtk::CheckButton>(_("Ignore incorrect TOC"));
         ignoreIncorrectTOCButton_->set_active(false);
@@ -120,6 +123,16 @@ void RecordCDSource::setSubChanReadMode()
     int m = subChanReadModeMenu_->get_selected();
     if (m != GTK_INVALID_LIST_POSITION && m >= 0 && m <= MAX_SUBCHAN_READ_MODE_ID)
         subChanReadMode_ = m;
+}
+
+bool RecordCDSource::getContinueOnErrors()
+{
+    return continueOnErrorButton_->get_active();
+}
+
+bool RecordCDSource::getForce()
+{
+    return ignoreIncorrectTOCButton_->get_active();
 }
 
 int RecordCDSource::getSubChanReadMode()

@@ -23,6 +23,8 @@ gcdmaster_SOURCES = \
 	ConfigManager.cc	\
 	DeviceSelector.h	\
 	DeviceSelector.cc	\
+	DuplicateCDDialog.h	\
+	DuplicateCDDialog.cc	\
 	gcdmaster.cc 		\
 	main.cc			\
 	guiUpdate.cc 		\

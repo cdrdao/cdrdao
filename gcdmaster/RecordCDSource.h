@@ -29,6 +29,12 @@ class RecordCDSource : public Gtk::Frame
 
     int getCorrection();
     int getSubChanReadMode();
+    // "Ignore incorrect TOC": proceed even if the source TOC looks
+    // unsuitable (cdrdao --force).
+    bool getForce();
+    // "Continue if errors found": replace unreadable audio with silence
+    // instead of stopping (cdrdao --continue-on-read-errors).
+    bool getContinueOnErrors();
 
     struct CorrectionTable {
         int correction;

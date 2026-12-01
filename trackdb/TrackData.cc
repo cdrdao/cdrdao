@@ -27,6 +27,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <atomic>
 #include <filesystem>
 
 #ifndef O_BINARY
@@ -1147,6 +1148,13 @@ void TrackDataReader::closeData()
 
 // fills 'buffer' with 'len' samples (in case of audio mode) or with 'len'
 // bytes of data (for all other modes)
+static std::atomic<bool> STDIN_SHORT_READ_IS_ERROR{false};
+
+void TrackData::stdinShortReadIsError(bool b)
+{
+    STDIN_SHORT_READ_IS_ERROR = b;
+}
+
 // return: number of samples written to buffer
 long TrackDataReader::readData(Sample *buffer, long len)
 {
@@ -1183,6 +1191,11 @@ long TrackDataReader::readData(Sample *buffer, long len)
             if (readLen < 0) {
                 log_message(-2, "Read error while reading audio data from file \"%s\": %s",
                             trackData_->filename_.c_str(), strerror(errno));
+            } else if (readLen != (long)(len * sizeof(Sample)) &&
+                       trackData_->type_ == TrackData::STDIN && STDIN_SHORT_READ_IS_ERROR) {
+                log_message(-2, "Could not read expected amount of audio data from \"%s\".",
+                            trackData_->filename_.c_str());
+                readLen = -1;
             } else if (readLen != (long)(len * sizeof(Sample))) {
                 long pad = len * sizeof(Sample) - readLen;
 

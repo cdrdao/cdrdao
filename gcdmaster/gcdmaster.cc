@@ -26,6 +26,7 @@
 #include "AudioCDProject.h"
 #include "CdDevice.h"
 #include "BlankCDDialog.h"
+#include "DuplicateCDDialog.h"
 #include "PreferencesDialog.h"
 #include "TocEdit.h"
 #include "gcdmaster.h"
@@ -96,6 +97,9 @@ void GCDMaster::update(unsigned long level)
 
     if (blanker_)
         blanker_->update(level);
+
+    if (duplicator_)
+        duplicator_->update(level);
 }
 
 void GCDMaster::on_startup()
@@ -113,6 +117,7 @@ void GCDMaster::on_startup()
     add_action("new", sigc::mem_fun(*this, &GCDMaster::newEmptyProject));
     add_action("about", sigc::mem_fun(*this, &GCDMaster::on_action_about));
     add_action("blank-cdrw", sigc::mem_fun(*this, &GCDMaster::on_action_blank_cdrw));
+    add_action("duplicate-cd", sigc::mem_fun(*this, &GCDMaster::on_action_duplicate_cd));
     add_action("open", sigc::mem_fun(*this, &GCDMaster::on_action_open));
     add_action("close", sigc::mem_fun(*this, &GCDMaster::on_action_close));
 
@@ -250,6 +255,21 @@ void GCDMaster::on_activate()
 void GCDMaster::on_action_about()
 {
     about_.set_visible();
+}
+
+void GCDMaster::on_action_duplicate_cd()
+{
+    if (duplicator_) {
+        duplicator_->present();
+        return;
+    }
+
+    duplicator_ = DuplicateCDDialog::create(*get_active_window());
+    duplicator_->signal_hide().connect([this]() {
+        delete duplicator_;
+        duplicator_ = nullptr;
+    });
+    duplicator_->start();
 }
 
 void GCDMaster::on_action_blank_cdrw()

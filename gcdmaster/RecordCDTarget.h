@@ -35,6 +35,10 @@ class RecordCDTarget : public Gtk::Box
     void update(unsigned long level);
 
     DeviceSelector *deviceSelector() { return devices_; }
+    // The "Record Options" frame below the device list.
+    Gtk::Frame *optionsFrame() { return optionsFrame_; }
+    // Adds a row to the "Record Options" frame, above the "More Options" button.
+    void appendOption(Gtk::Widget &widget);
     int getMultisession();
     int getCopies();
     int getSpeed();
@@ -45,6 +49,9 @@ class RecordCDTarget : public Gtk::Box
 
   private:
     DeviceSelector *devices_;
+    Gtk::Frame *optionsFrame_;
+    Gtk::Box *optionsBox_;
+    Gtk::Box *moreOptionsRow_;
     int speed_ = 1;
     Gtk::Window *parent_;
     Gtk::Window *moreOptions_ = nullptr;

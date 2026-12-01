@@ -104,6 +104,10 @@
     </section>
     <section>
       <item>
+        <attribute name="label" translatable="yes">On-The-Fly Duplication</attribute>
+        <attribute name="action">app.duplicate-cd</attribute>
+      </item>
+      <item>
         <attribute name="label" translatable="yes">Blank CD-RW disc</attribute>
         <attribute name="action">app.blank-cdrw</attribute>
       </item>

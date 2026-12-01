@@ -47,12 +47,13 @@ RecordCDTarget::RecordCDTarget(Gtk::Window *parent) : Gtk::Box(Gtk::Orientation:
     append(*devices_);
 
     // device settings
-    auto recordOptionsFrame = Gtk::make_managed<Gtk::Frame>(" Record Options ");
+    optionsFrame_ = Gtk::make_managed<Gtk::Frame>(" Record Options ");
 
     auto vbox = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL);
     vbox->set_margin(5);
     vbox->set_spacing(5);
-    recordOptionsFrame->set_child(*vbox);
+    optionsFrame_->set_child(*vbox);
+    optionsBox_ = vbox;
 
     auto hboxSpeed = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL);
     auto labelSpeed = Gtk::make_managed<Gtk::Label>("Speed: ");
@@ -104,8 +105,15 @@ RecordCDTarget::RecordCDTarget(Gtk::Window *parent) : Gtk::Box(Gtk::Orientation:
     buttonContainer->set_halign(Gtk::Align::END);
     buttonContainer->append(*moreOptionsButton);
     vbox->append(*buttonContainer);
+    moreOptionsRow_ = buttonContainer;
 
-    append(*recordOptionsFrame);
+    append(*optionsFrame_);
+}
+
+void RecordCDTarget::appendOption(Gtk::Widget &widget)
+{
+    optionsBox_->append(widget);
+    optionsBox_->reorder_child_after(*moreOptionsRow_, widget);
 }
 
 void RecordCDTarget::moreOptions()

@@ -26,7 +26,7 @@
 #include <list>
 
 class BlankCDDialog;
-class BlankCDDialog;
+class DuplicateCDDialog;
 class TocEdit;
 class PreferencesDialog;
 
@@ -61,6 +61,7 @@ class GCDMaster : public Gtk::Application
     void on_action_preferences();
     void on_action_about();
     void on_action_blank_cdrw();
+    void on_action_duplicate_cd();
     void on_action_close();
     void on_action_open();
     void on_action_open_finish(const Glib::RefPtr<Gio::AsyncResult> &);
@@ -74,6 +75,7 @@ class GCDMaster : public Gtk::Application
     Glib::RefPtr<Gtk::FileFilter> openFilter_;
     Glib::RefPtr<Gtk::FileFilter> allFilter_;
     BlankCDDialog *blanker_ = nullptr;
+    DuplicateCDDialog *duplicator_ = nullptr;
     PreferencesDialog *preferences_ = nullptr;
 
     sigc::connection updateSignal_;

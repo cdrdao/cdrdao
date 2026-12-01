@@ -16,6 +16,8 @@
 #include <sstream>
 #include <vector>
 #include <cassert>
+#include <atomic>
+#include <thread>
 
 #include "cdrdao.h"
 #include "dao.h"
@@ -53,7 +55,8 @@ std::vector<cmdStruct> cmdInfo = {{BLANK, "blank", NEED_CDRW_W, 0, 0, 1, 0},
 
 DaoCommandLine::DaoCommandLine()
     : eject(false), swap(false), multiSession(false), fastToc(false), pause(false), readRaw(false),
-      mode2Mixed(false), remoteMode(false), reload(false), force(false), onTheFly(false),
+      mode2Mixed(false), remoteMode(false), reload(false), force(false),
+      continueOnReadErrors(false), onTheFly(false),
       writeSimulate(false), saveSettings(false), fullBurn(false), withCddb(false), taoSource(false),
       keepImage(false), overburn(false), writeSpeedControl(false), keep(false), printQuery(false),
       no_utf8(false)
@@ -276,6 +279,7 @@ void DaoCommandLine::printUsage()
                     "  --tao-source            - indicate that source CD was written in TAO mode\n"
                     "  --tao-source-adjust #   - # of link blocks for TAO source CDs (def. 2)\n"
                     "  --paranoia-mode #       - DAE paranoia mode (0..3)\n"
+                    "  --continue-on-read-errors - replace unreadable audio with silence\n"
                     "  --with-cddb             - retrieve CDDB CD-TEXT data while copying\n"
                     "  --cddb-servers <list>   - sets space separated list of CDDB servers\n"
                     "  --cddb-timeout #        - timeout in seconds for CDDB server communication\n"
@@ -368,6 +372,7 @@ void DaoCommandLine::printUsage()
                "  --tao-source            - indicate that source CD was written in TAO mode\n"
                "  --tao-source-adjust #   - # of link blocks for TAO source CDs (def. 2)\n"
                "  --paranoia-mode #       - DAE paranoia mode (0..3)\n"
+               "  --continue-on-read-errors - replace unreadable audio with silence\n"
                "  --reload                - reload the disk if necessary for writing\n"
                "  --force                 - force execution of operation\n"
                "  --with-cddb             - retrieve CDDB CD-TEXT data while copying\n"
@@ -763,6 +768,8 @@ int DaoCommandLine::parseCmdLine(int argc, char **argv, Settings *settings)
                 keep = true;
             } else if (strcmp((*argv) + 2, "on-the-fly") == 0) {
                 onTheFly = true;
+            } else if (strcmp((*argv) + 2, "continue-on-read-errors") == 0) {
+                continueOnReadErrors = true;
             } else if (strcmp((*argv) + 2, "save") == 0) {
                 saveSettings = true;
             } else if (strcmp((*argv) + 2, "tao-source") == 0) {
@@ -1717,7 +1724,8 @@ int Cdrdao::copyCdOnTheFly(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst)
 #else
     Toc *toc = NULL;
     int pipeFds[2];
-    pid_t pid = -1;
+    std::thread reader;
+    std::atomic<bool> readerOk{false};
     int ret = 0;
     int oldStdin = -1;
 
@@ -1728,6 +1736,18 @@ int Cdrdao::copyCdOnTheFly(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst)
         log_message(-2, "Cannot create pipe: %s", strerror(errno));
         return 1;
     }
+
+    // The reader thread writes to the pipe. If writing stops early, the
+    // read end is closed and its writes must fail with EPIPE instead of
+    // killing the process. writeDiskAtOnce() restores SIGPIPE to its
+    // default when it returns, so keep it ignored until the reader is done.
+#ifdef SIGPIPE
+    installSignalHandler(SIGPIPE, SIG_IGN);
+#endif
+
+    // The pipe carries exactly the data described by the toc: a short read
+    // means that reading the source failed, and must not be padded.
+    TrackData::stdinShortReadIsError(true);
 
     src->rawDataReading(true);
     src->taoSource(opts.taoSource);
@@ -1782,52 +1802,24 @@ int Cdrdao::copyCdOnTheFly(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst)
         break;
     }
 
-    if ((pid = fork()) < 0) {
-        log_message(-2, "Cannot fork reader process: %s", strerror(errno));
-        ret = 1;
-        goto fail;
-    }
-
-    if (pid == 0) {
-        // we are the reader process
-        setsid();
-        close(pipeFds[0]);
-
-        src->onTheFly(pipeFds[1]);
-
-        opts.verbose = 0;
-
-#ifdef __CYGWIN__
-        /* Close the SCSI interface and open it again. This will re-init the
-         * ASPI layer which is required for the child process
-         */
-
-        src->scsiIf(ScsiIf::create(opts.sourceScsiDevice));
-
-        if (src->scsiIf()->init() != 0) {
-            log_message(-2, "Re-init of SCSI interace failed.");
-
-            // indicate end of data
-            close(pipeFds[1]);
-
-            while (1)
-                sleep(10);
-        }
-#endif
-
-        if (src->readDisk(opts.session, "-") != NULL)
+    // Read the source disc on a thread rather than in a forked process:
+    // the source device stays usable, which it is not in a child that did
+    // not exec on some platforms (macOS IOKit connections do not survive
+    // fork()).
+    src->onTheFly(pipeFds[1]);
+    reader = std::thread([src, &opts, &readerOk, &pipeFds]() {
+        Toc *readToc = src->readDisk(opts.session, "-");
+        if (readToc != NULL) {
+            readerOk = true;
+            delete readToc;
             log_message(1, "CD image reading finished successfully.");
-        else
+        } else {
             log_message(-2, "CD image reading failed.");
-
+        }
         // indicate end of data
         close(pipeFds[1]);
-        while (1)
-            sleep(10);
-    }
-
-    close(pipeFds[1]);
-    pipeFds[1] = -1;
+        pipeFds[1] = -1;
+    });
 
     if ((oldStdin = dup(fileno(stdin))) < 0) {
         log_message(-2, "Cannot duplicate stdin: %s", strerror(errno));
@@ -1874,23 +1866,30 @@ int Cdrdao::copyCdOnTheFly(DaoCommandLine &opts, CdrDriver *src, CdrDriver *dst)
     }
 
 fail:
-    if (pid > 0) {
-        int status;
-        kill(pid, SIGKILL);
-        wait(&status);
-    }
-
+    // Close the read end first, so that a reader still writing to the
+    // pipe gets an error and stops instead of blocking forever.
     if (oldStdin >= 0) {
         dup2(oldStdin, fileno(stdin));
         close(oldStdin);
     }
-
-    delete toc;
-
     close(pipeFds[0]);
 
-    if (pipeFds[1] >= 0)
+    if (reader.joinable()) {
+        reader.join();
+        if (!readerOk && ret == 0) {
+            log_message(-2, "Reading the source CD failed.");
+            ret = 1;
+        }
+    } else if (pipeFds[1] >= 0) {
         close(pipeFds[1]);
+    }
+
+    TrackData::stdinShortReadIsError(false);
+#ifdef SIGPIPE
+    installSignalHandler(SIGPIPE, SIG_DFL);
+#endif
+
+    delete toc;
 
     return ret;
 #endif

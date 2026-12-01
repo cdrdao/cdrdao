@@ -887,7 +887,7 @@ void CdDevice::progress(int *status, int *totalTracks, int *track, int *trackPro
 // Return: 0: OK, process succesfully launched
 //         1: error occured
 int CdDevice::extractDao(const std::string &tocFile, const std::string &dataFile, int correction,
-                         int readSubChanMode)
+                         int readSubChanMode, bool continueOnErrors)
 {
     std::vector<std::string> args;
     int n = 0;
@@ -909,6 +909,9 @@ int CdDevice::extractDao(const std::string &tocFile, const std::string &dataFile
 
     args.assign({execName, "read-cd", "--remote", "", "-v0", "--read-raw", "--device", dev_,
                  "--paranoia-mode", correctionbuf, "--datafile", dataFile});
+
+    if (continueOnErrors)
+        args.push_back("--continue-on-read-errors");
 
     switch (readSubChanMode) {
     case 1:
@@ -969,61 +972,60 @@ void CdDevice::abortDaoReading()
     }
 }
 
-// Starts a 'cdrdao' for duplicating a CD.
+bool CdDevice::supportsRawWriting() const
+{
+    return driver_ == "generic-mmc" || driver_ == "generic-mmc-raw";
+}
+
+// Starts a 'cdrdao copy --on-the-fly' from 'readdev' to this device.
 // Return: 0: OK, process succesfully launched
 //         1: error occured
-int CdDevice::duplicateDao(Gtk::Window &parent, int simulate, int multiSession, int speed,
-                           int eject, int reload, int buffer, int onthefly, int correction,
-                           int readSubChanMode, CdDevice *readdev)
+int CdDevice::duplicateDao(Gtk::Window &parent, CdDevice *readdev, const DuplicateOptions &opts)
 {
     std::vector<std::string> args;
-    int n = 0;
-    char devname[30];
-    char drivername[50];
-    char r_drivername[50];
-    char speedbuf[20];
-    char correctionbuf[20];
-    const char *s;
-    char bufferbuf[20];
 
-    if (readdev->busy())
+    // On-the-fly copying needs two different drives.
+    if (readdev == nullptr || readdev == this)
         return 1;
 
     // Media states (no disc, spinning up...) are left to cdrdao, which
     // waits for the drive and reports a meaningful error.
-    if (busy())
+    if (busy() || readdev->busy())
+        return 1;
+
+    if (opts.raw && !supportsRawWriting())
         return 1;
 
     Glib::ustring execName = CONFIG_MANAGER->getCdrdaoPath();
-
-    snprintf(correctionbuf, sizeof(correctionbuf), "%d", correction);
     int remoteFdArgNum = 3;
 
-    args.assign({execName, "copy", "--remote", "", "-v0", "--paranoia-mode", correctionbuf,
-                 "--device", dev_});
+    args.assign({execName, "copy", "--remote", "", "-v0", "--on-the-fly", "--paranoia-mode",
+                 std::to_string(opts.correction), "--device", dev_});
 
-    if (simulate)
+    if (opts.simulate)
         args.push_back("--simulate");
 
-    if (multiSession)
+    if (opts.multiSession)
         args.push_back("--multi");
 
-    if (speed > 0) {
-        snprintf(speedbuf, sizeof(speedbuf), "%d", speed);
+    if (opts.speed > 0) {
         args.push_back("--speed");
-        args.push_back(speedbuf);
+        args.push_back(std::to_string(opts.speed));
     }
 
-    if (eject)
+    if (opts.eject)
         args.push_back("--eject");
 
-    if (reload)
+    if (opts.reload)
         args.push_back("--reload");
 
-    if (onthefly)
-        args.push_back("--on-the-fly");
+    if (opts.force)
+        args.push_back("--force");
 
-    switch (readSubChanMode) {
+    if (opts.continueOnErrors)
+        args.push_back("--continue-on-read-errors");
+
+    switch (opts.subChanReadMode) {
     case 1:
         args.push_back("--read-subchan");
         args.push_back("rw");
@@ -1035,33 +1037,37 @@ int CdDevice::duplicateDao(Gtk::Window &parent, int simulate, int multiSession, 
         break;
     }
 
-    if (!driver_.empty()) {
+    char drivername[50];
+    if (opts.raw) {
+        // Same option bits: generic-mmc-raw is a generic-mmc variant.
+        snprintf(drivername, sizeof(drivername), "generic-mmc-raw:0x%lx", driverOptions_);
+        args.push_back("--driver");
+        args.push_back(drivername);
+    } else if (!driver_.empty()) {
         snprintf(drivername, sizeof(drivername), "%s:0x%lx", driver_.c_str(), driverOptions_);
         args.push_back("--driver");
         args.push_back(drivername);
     }
 
-    if (readdev != this) { // reader and write the same, skip source device
+    args.push_back("--source-device");
+    args.push_back(readdev->dev());
 
-        args.push_back("--source-device");
-        args.push_back(readdev->dev());
-
-        if (!readdev->driver().empty()) {
-            snprintf(r_drivername, sizeof(r_drivername), "%s:0x%lx", readdev->driver().c_str(),
-                     readdev->driverOptions());
-            args.push_back("--source-driver");
-            args.push_back(r_drivername);
-        }
+    if (!readdev->driver().empty()) {
+        char r_drivername[50];
+        snprintf(r_drivername, sizeof(r_drivername), "%s:0x%lx", readdev->driver().c_str(),
+                 readdev->driverOptions());
+        args.push_back("--source-driver");
+        args.push_back(r_drivername);
     }
-    if (buffer >= 10) {
-        snprintf(bufferbuf, sizeof(bufferbuf), "%i", buffer);
+
+    if (opts.buffer >= 10) {
         args.push_back("--buffers");
-        args.push_back(bufferbuf);
+        args.push_back(std::to_string(opts.buffer));
     }
 
     if (!releaseDevice())
         return 1;
-    if (readdev != this && !readdev->releaseDevice()) {
+    if (!readdev->releaseDevice()) {
         reclaimDevice();
         return 1;
     }
@@ -1080,6 +1086,8 @@ int CdDevice::duplicateDao(Gtk::Window &parent, int simulate, int multiSession, 
             cmdline += c;
             cmdline += " ";
         }
+        commandLine_ = cmdline;
+        log_message(1, "Duplicating: %s", cmdline.c_str());
         PROGRESS_POOL->start(parent, this, cmdline);
 
         if (process_->commFd() >= 0) {
@@ -1091,8 +1099,7 @@ int CdDevice::duplicateDao(Gtk::Window &parent, int simulate, int multiSession, 
         return 0;
     } else {
         reclaimDevice();
-        if (readdev != this)
-            readdev->reclaimDevice();
+        readdev->reclaimDevice();
         return 1;
     }
 }

@@ -4240,6 +4240,67 @@ void CdrDriver::audioReadInit(ReadDiskInfo *info, TrackInfo *trackInfo, long sta
     audioReadIsrc_.assign(endTrack + 1, IsrcCandidate());
 }
 
+// Give up when this many consecutive sectors (10 seconds of audio) could
+// not be read, even with continueOnReadErrors_: the drive has most likely
+// stopped working, or the disc is unreadable.
+static const long MAX_UNREADABLE_RUN = 10 * 75;
+
+void CdrDriver::audioReadErrorsInit(long start, long end)
+{
+    audioReadFailedBase_ = start;
+    audioReadFailed_.assign(end > start ? end - start : 0, false);
+    audioReadUnreadable_ = 0;
+    audioReadUnreadableRun_ = 0;
+}
+
+void CdrDriver::audioReadMark(long lba, long len, bool failed)
+{
+    for (long i = 0; i < len; i++) {
+        long idx = lba + i - audioReadFailedBase_;
+        if (idx >= 0 && idx < (long)audioReadFailed_.size())
+            audioReadFailed_[idx] = failed;
+    }
+}
+
+bool CdrDriver::audioReadCheckSector(long lba)
+{
+    long idx = lba - audioReadFailedBase_;
+    bool failed = idx >= 0 && idx < (long)audioReadFailed_.size() && audioReadFailed_[idx];
+
+    if (!failed) {
+        audioReadUnreadableRun_ = 0;
+        return true;
+    }
+
+    // Sector addresses relative to the start of the disc (00:00:00 at LBA 0).
+    if (!continueOnReadErrors_) {
+        log_message(-2, "Cannot read audio sector at %s.", Msf(lba).str());
+        log_message(-2, "Use option --continue-on-read-errors to replace unreadable "
+                        "sectors with silence.");
+        return false;
+    }
+
+    if (audioReadUnreadableRun_ == 0)
+        log_message(-1, "Cannot read audio at %s, replacing it with silence.", Msf(lba).str());
+
+    audioReadUnreadableRun_++;
+    audioReadUnreadable_++;
+
+    if (audioReadUnreadableRun_ > MAX_UNREADABLE_RUN) {
+        log_message(-2, "No audio could be read for %ld seconds, giving up.",
+                    MAX_UNREADABLE_RUN / 75);
+        return false;
+    }
+    return true;
+}
+
+void CdrDriver::audioReadErrorsSummary()
+{
+    if (audioReadUnreadable_ > 0)
+        log_message(-1, "%ld unreadable audio sectors (%s) were replaced with silence.",
+                    audioReadUnreadable_, Msf(audioReadUnreadable_).str());
+}
+
 // Q sub-channels carrying the ISRC have no time information that could be
 // verified, so only accept an ISRC code once it was read from several
 // distinct sectors. Paranoia may read a sector several times, these reads
@@ -4298,8 +4359,11 @@ long CdrDriver::audioRead(TrackData::SubChannelMode sm, int byteOrder, Sample *b
     if (readSubChannels(sm, startLba, len, &chans, buffer) != 0) {
         memset(buffer, 0, len * blockLen);
         audioReadError_ = 1;
-        return len;
+        audioReadMark(startLba, len, true);
+        return -1;
     }
+
+    audioReadMark(startLba, len, false);
 
     swap = (audioDataByteOrder_ == byteOrder) ? 0 : 1;
 
@@ -4456,6 +4520,7 @@ int CdrDriver::readAudioRangeStream(ReadDiskInfo *info, int fd, long start, long
     buf = new unsigned char[blocking * blockLen];
 
     audioReadInit(info, trackInfo, startLba, startTrack, endTrack);
+    audioReadErrorsInit(startLba, endLba + 1);
 
     len = endLba - startLba + 1;
 
@@ -4467,7 +4532,21 @@ int CdrDriver::readAudioRangeStream(ReadDiskInfo *info, int fd, long start, long
         long n = len > blocking ? blocking : len;
         long bytesToWrite = n * blockLen;
 
-        CdrDriver::audioRead(subChanReadMode_, 1 /*big endian byte order */, (Sample *)buf, lba, n);
+        if (CdrDriver::audioRead(subChanReadMode_, 1 /*big endian byte order */, (Sample *)buf,
+                                 lba, n) < 0 &&
+            n > 1) {
+            // Retry sector by sector: only some of them may be unreadable.
+            for (long i = 0; i < n; i++)
+                CdrDriver::audioRead(subChanReadMode_, 1, (Sample *)(buf + i * blockLen), lba + i,
+                                     1);
+        }
+
+        for (long i = 0; i < n; i++) {
+            if (!audioReadCheckSector(lba + i)) {
+                delete[] buf;
+                return 1;
+            }
+        }
 
         lba += n;
 
@@ -4488,6 +4567,8 @@ int CdrDriver::readAudioRangeStream(ReadDiskInfo *info, int fd, long start, long
 
     if (audioReadCrcCount_ != 0)
         log_message(2, "Found %ld Q sub-channels with CRC errors.", audioReadCrcCount_);
+
+    audioReadErrorsSummary();
 
     delete[] buf;
     return 0;
@@ -4535,6 +4616,7 @@ int CdrDriver::readAudioRangeParanoia(ReadDiskInfo *info, int fd, long start, lo
     paranoia_modeset(paranoia_, paranoiaMode_);
 
     audioReadInit(info, trackInfo, startLba, startTrack, endTrack);
+    audioReadErrorsInit(startLba, endLba + 1);
 
     len = endLba - startLba + 1;
 
@@ -4542,8 +4624,12 @@ int CdrDriver::readAudioRangeParanoia(ReadDiskInfo *info, int fd, long start, lo
 
     trackInfo[endTrack].bytesWritten = 0;
 
-    while (len > 0) {
+    for (long lba = startLba; len > 0; lba++) {
         buf = paranoia_read(paranoia_, &CdrDriver::paranoiaCallback);
+
+        // Paranoia fills sectors it could not read with silence.
+        if (!audioReadCheckSector(lba))
+            return 1;
 
         // The returned samples are always in host byte order. We want to
         // output in big endian byte order so swap if we are a little
@@ -4568,6 +4654,8 @@ int CdrDriver::readAudioRangeParanoia(ReadDiskInfo *info, int fd, long start, lo
     if (audioReadCrcCount_ != 0)
         log_message(2, "Found %ld Q sub-channels with CRC errors.", audioReadCrcCount_);
 
+    audioReadErrorsSummary();
+
     return 0;
 }
 
@@ -4575,8 +4663,12 @@ long cdda_read(cdrom_drive *d, void *buffer, long beginsector, long sectors)
 {
     CdrDriver *cdr = (CdrDriver *)d->cdr;
 
-    return cdr->audioRead(TrackData::SUBCHAN_NONE, cdr->hostByteOrder(), (Sample *)buffer,
-                          beginsector, sectors);
+    // A failed read is zero filled and recorded per sector (see
+    // audioReadCheckSector()), but reported to paranoia as read: in some
+    // modes paranoia retries forever when a read returns no sector at all.
+    cdr->audioRead(TrackData::SUBCHAN_NONE, cdr->hostByteOrder(), (Sample *)buffer, beginsector,
+                   sectors);
+    return sectors;
 }
 
 void CdrDriver::paranoiaCallback(long, int) {}
