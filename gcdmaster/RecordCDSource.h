@@ -36,6 +36,10 @@ class RecordCDSource : public Gtk::Frame
     // instead of stopping (cdrdao --continue-on-read-errors).
     bool getContinueOnErrors();
 
+    // Adds a widget below the check buttons, for options only one
+    // dialog uses.
+    void appendOption(Gtk::Widget &widget);
+
     struct CorrectionTable {
         int correction;
         const char *name;
@@ -57,6 +61,9 @@ class RecordCDSource : public Gtk::Frame
     Gtk::DropDown *subChanReadModeMenu_;
     Gtk::CheckButton *continueOnErrorButton_;
     Gtk::CheckButton *ignoreIncorrectTOCButton_;
+    Gtk::Box *optionsBox_;
+    // Last widget of the check button group, appendOption() inserts after it.
+    Gtk::Widget *lastOption_;
 
     void moreOptions();
 

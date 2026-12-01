@@ -55,6 +55,7 @@ RecordCDSource::RecordCDSource(Gtk::Window *parent)
         ignoreIncorrectTOCButton_ = Gtk::make_managed<Gtk::CheckButton>(_("Ignore incorrect TOC"));
         ignoreIncorrectTOCButton_->set_active(false);
         vbox->append(*ignoreIncorrectTOCButton_);
+        lastOption_ = ignoreIncorrectTOCButton_;
     }
     {
         auto *grid = Gtk::make_managed<Gtk::Grid>();
@@ -89,7 +90,14 @@ RecordCDSource::RecordCDSource(Gtk::Window *parent)
         grid->attach(*subChanReadModeMenu_, 1, 1);
         vbox->append(*grid);
     }
+    optionsBox_ = vbox;
     set_child(*vbox);
+}
+
+void RecordCDSource::appendOption(Gtk::Widget &widget)
+{
+    optionsBox_->insert_child_after(widget, *lastOption_);
+    lastOption_ = &widget;
 }
 
 void RecordCDSource::moreOptions()

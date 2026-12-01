@@ -206,6 +206,8 @@ class CdDevice : public sigc::trackable
         // Replace unreadable audio with silence instead of stopping
         // (--continue-on-read-errors).
         bool continueOnErrors = false;
+        // Don't scan the source for pre-gaps and index marks (--fast-toc).
+        bool fastToc = false;
     };
 
     // Whether raw writing (DuplicateOptions::raw) can be used with this

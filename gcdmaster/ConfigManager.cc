@@ -32,6 +32,7 @@ static const char *KEY_TEMP_DIR = "temp-dir";
 static const char *KEY_RECORD_EJECT_WARNING = "record-eject-warning";
 static const char *KEY_RELOAD_EJECT_WARNING = "record-reload-warning";
 static const char *KEY_DUPLICATE_ON_THE_FLY_WARNING = "duplicate-on-the-fly-warning";
+static const char *KEY_DUPLICATE_FAST_TOC = "duplicate-fast-toc";
 static const char *KEY_CONFIGURED_DEVICES = "configured-devices";
 
 static const char *DEFAULT_CDRDAO_PATH = "cdrdao";
@@ -145,6 +146,17 @@ bool ConfigManager::getDuplicateOnTheFlyWarning() const
 void ConfigManager::setDuplicateOnTheFlyWarning(bool value)
 {
     keyFile_->set_boolean(GROUP, KEY_DUPLICATE_ON_THE_FLY_WARNING, value);
+    save();
+}
+
+bool ConfigManager::getDuplicateFastToc() const
+{
+    return getBoolean(KEY_DUPLICATE_FAST_TOC, true);
+}
+
+void ConfigManager::setDuplicateFastToc(bool value)
+{
+    keyFile_->set_boolean(GROUP, KEY_DUPLICATE_FAST_TOC, value);
     save();
 }
 

@@ -56,6 +56,10 @@ class ConfigManager
     bool getReloadWarning() const;
     void setReloadWarning(bool value);
 
+    // "Fast TOC Scanning" option of the duplication dialog (--fast-toc).
+    bool getDuplicateFastToc() const;
+    void setDuplicateFastToc(bool value);
+
     void setConfiguredDevices(const std::vector<Glib::ustring> &strings);
     std::vector<Glib::ustring> getConfiguredDevices() const;
 
