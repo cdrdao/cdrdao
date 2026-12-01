@@ -973,7 +973,8 @@ void AudioCDProject::finishDeviceOperation(const Glib::ustring &msg, bool failed
 }
 
 void AudioCDProject::startReadOperation(CdDevice *device, const std::string &dataFile,
-                                        int correction, int subChanMode)
+                                        int correction, int subChanMode,
+                                        bool continueOnErrors)
 {
     if (!device || opDevice_)
         return;
@@ -990,6 +991,7 @@ void AudioCDProject::startReadOperation(CdDevice *device, const std::string &dat
     opReadDataFile_ = dataFile;
     opReadCorrection_ = correction;
     opReadSubChanMode_ = subChanMode;
+    opReadContinueOnErrors_ = continueOnErrors;
 
     // Lock the project right away: the fast TOC read comes first, then the
     // cdrdao process (see readTocDone()).
@@ -1046,8 +1048,8 @@ void AudioCDProject::readTocDone(Toc *toc)
     std::filesystem::remove(tocFile, ec);
     std::filesystem::remove(opReadDataFile_, ec);
 
-    if (opDevice_->extractDao(tocFile, opReadDataFile_, opReadCorrection_, opReadSubChanMode_) !=
-        0) {
+    if (opDevice_->extractDao(tocFile, opReadDataFile_, opReadCorrection_, opReadSubChanMode_,
+                              opReadContinueOnErrors_) != 0) {
         finishDeviceOperation(_("Cannot start reading."), true);
         return;
     }

@@ -143,7 +143,7 @@ void AudioCDRead::executeConfirmed()
     // The project window runs the read and shows its progress.
     hide();
     signalReadRequested.emit(device, datafilePath_.string(), CDSource_->getCorrection(),
-                             CDSource_->getSubChanReadMode());
+                             CDSource_->getSubChanReadMode(), CDSource_->getContinueOnErrors());
 }
 
 void AudioCDRead::update(unsigned long level)

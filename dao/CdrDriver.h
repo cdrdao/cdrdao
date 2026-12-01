@@ -254,6 +254,9 @@ class CdrDriver
     virtual int remote() { return remote_; }
     // Sets cdda paranoia mode
     void paranoiaMode(int);
+    // Whether audio sectors that cannot be read are replaced with silence
+    // (true) or abort the extraction (false, the default).
+    void continueOnReadErrors(bool b) { continueOnReadErrors_ = b; }
     // Sets user defined capacity
     virtual void userCapacity(int c) { userCapacity_ = c; }
     // Sets burning to the outer edge mode
@@ -686,6 +689,23 @@ class CdrDriver
     long audioReadCrcCount_;
     int audioReadError_;
     long audioReadProgress_;
+
+    // Read error tracking for the audio range being extracted: whether the
+    // last attempt to read each sector failed. Paranoia re-reads sectors,
+    // so only a sector whose last read failed when it is delivered is
+    // unreadable (its data was made up as silence).
+    bool continueOnReadErrors_ = false;
+    std::vector<bool> audioReadFailed_;
+    long audioReadFailedBase_ = 0;
+    long audioReadUnreadable_ = 0;    // sectors replaced with silence
+    long audioReadUnreadableRun_ = 0; // consecutive unreadable sectors
+    void audioReadErrorsInit(long start, long end);
+    void audioReadMark(long lba, long len, bool failed);
+    // Checks the sector at 'lba' that is about to be delivered. Returns
+    // false if the extraction must stop because of a read error.
+    bool audioReadCheckSector(long lba);
+    // Logs the number of sectors replaced with silence, if any.
+    void audioReadErrorsSummary();
 
     // ISRC code candidate of a track while reading audio data: the code is
     // only accepted once it was read from enough distinct sectors

@@ -130,6 +130,11 @@ class TrackData
     static unsigned long dataBlockSize(Mode, SubChannelMode);
     static unsigned long subChannelSize(SubChannelMode);
 
+    // When set, a short read from standard input is an error instead of
+    // being padded with zeros. Used for on-the-fly copying, where the data
+    // comes from a reader that must deliver exactly the declared length.
+    static void stdinShortReadIsError(bool b);
+
     static const std::string mode2String(Mode);
     static const std::string subChannelMode2String(SubChannelMode);
 

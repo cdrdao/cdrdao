@@ -37,8 +37,9 @@ class AudioCDRead : public Gtk::Window
     void start();
 
     // Emitted when the user starts reading, after the dialog was hidden:
-    // device, data file, paranoia correction mode, sub-channel read mode.
-    sigc::signal<void(CdDevice *, const std::string &, int, int)> signalReadRequested;
+    // device, data file, paranoia correction mode, sub-channel read mode,
+    // continue on read errors.
+    sigc::signal<void(CdDevice *, const std::string &, int, int, bool)> signalReadRequested;
 
   private:
     AudioCDRead(Gtk::Window *parent);

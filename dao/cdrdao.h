@@ -133,6 +133,7 @@ struct DaoCommandLine {
     bool reload;
     bool force;
     int paranoiaMode;
+    bool continueOnReadErrors;
     bool onTheFly;
     bool writeSimulate;
     bool saveSettings;
