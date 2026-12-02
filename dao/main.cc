@@ -98,7 +98,7 @@ int main(int argc, char **argv)
 #endif
 
     // Parse command line command and options.
-    if (options.parseCmdLine(argc - 1, argv + 1, settings) != 0) {
+    if (options.parseCmdLine(std::vector<std::string>(argv + 1, argv + argc), settings) != 0) {
         log_set_verbose(2);
         Cdrdao::printVersion();
         options.printUsage();

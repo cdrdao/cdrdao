@@ -561,6 +561,8 @@ void AudioCDProject::update(unsigned long level)
 
     save_action_->set_enabled(!tocEdit_->empty());
     save_as_action_->set_enabled(!tocEdit_->empty());
+    // Nothing to write without sample data (e.g. after a fast TOC read).
+    record_action_->set_enabled(tocEdit_->hasSamples());
     stopButton_->set_sensitive(tocEdit_->isQueueActive());
 
     if (opDevice_) {
@@ -672,10 +674,14 @@ bool AudioCDProject::startPendingWrite(CdDevice *device)
 
 void AudioCDProject::setOperationActionsEnabled(bool enabled)
 {
-    for (auto &a : {record_action_, toc_read_action_, cd_read_action_, zoom_in_action_,
-                    zoom_out_action_, zoom_fit_action_, drag_mode_action_})
+    for (auto &a : {toc_read_action_, cd_read_action_, zoom_in_action_, zoom_out_action_,
+                    zoom_fit_action_, drag_mode_action_})
         if (a)
             a->set_enabled(enabled);
+
+    // Recording also needs sample data, which a fast TOC read doesn't provide.
+    if (record_action_)
+        record_action_->set_enabled(enabled && tocEdit_->hasSamples());
 
     // Playback actions are restored by update(UPD_PLAY_STATUS).
     if (!enabled)

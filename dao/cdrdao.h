@@ -182,7 +182,7 @@ struct DaoCommandLine {
     void importSettings(Settings *settings);
     void exportSettings(Settings *settings);
     void commitSettings(Settings *settings, const char *settingsPath);
-    int parseCmdLine(int argc, char **argv, Settings *settings);
+    int parseCmdLine(const std::vector<std::string> &args, Settings *settings);
 };
 
 class Cdrdao
