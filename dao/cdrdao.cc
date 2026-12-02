@@ -14,6 +14,9 @@
 #endif
 #include <signal.h>
 #include <fstream>
+#include <functional>
+#include <limits>
+#include <unordered_map>
 #include <sstream>
 #include <vector>
 #include <cassert>
@@ -592,370 +595,257 @@ void DaoCommandLine::exportSettings(Settings *settings)
     }
 }
 
-int DaoCommandLine::parseCmdLine(int argc, char **argv, Settings *settings)
+int DaoCommandLine::parseCmdLine(const std::vector<std::string> &args, Settings *settings)
 {
-    int i;
-    bool clear_default_servers = true;
-    bool matched = false;
+    // The command is always the first argument.
+    if (args.empty())
+        return 1;
 
-    if (argc < 1) {
+    const auto cmdIt =
+        std::find_if(std::begin(cmdInfo), std::end(cmdInfo),
+                     [&](const cmdStruct &c) { return c.str == args.front(); });
+    if (cmdIt == std::end(cmdInfo)) {
+        log_message(-2, "Illegal command: %s", args.front().c_str());
         return 1;
     }
-
-    for (const auto &cmd : cmdInfo) {
-        if (cmd.str == *argv) {
-            commandInfo = cmd;
-            command = cmd.cmd;
-            matched = true;
-            break;
-        }
-    }
-
-    if (!matched) {
-        log_message(-2, "Illegal command: %s", *argv);
-        return 1;
-    }
+    commandInfo = *cmdIt;
+    command = cmdIt->cmd;
 
     // retrieve settings from $HOME/.cdrdao for given command
     importSettings(settings);
 
-    argc--, argv++;
+    // Long options. Every option either takes no argument or exactly one, so
+    // options and positional arguments (toc files) can be freely mixed
+    // without ambiguity. A handler returns false after reporting an error.
+    struct Option {
+        bool hasArg;
+        std::function<bool(const std::string &)> handler;
+    };
 
-    while (argc > 0 && (*argv)[0] == '-') {
+    auto flag = [](bool &var, bool value = true) {
+        return Option{false, [&var, value](const std::string &) {
+                          var = value;
+                          return true;
+                      }};
+    };
+    auto text = [](std::string &var) {
+        return Option{true, [&var](const std::string &v) {
+                          var = v;
+                          return true;
+                      }};
+    };
+    auto cstr = [](const char *&var) {
+        return Option{true, [&var](const std::string &v) {
+                          var = strdupCC(v.c_str());
+                          return true;
+                      }};
+    };
+    auto number = [](int &var, int min, int max, const char *what, bool *given = nullptr) {
+        return Option{true, [&var, min, max, what, given](const std::string &v) {
+                          long n = atol(v.c_str());
+                          if (n < min || n > max) {
+                              log_message(-2, "%s: %s", what, v.c_str());
+                              return false;
+                          }
+                          var = static_cast<int>(n);
+                          if (given)
+                              *given = true;
+                          return true;
+                      }};
+    };
+    constexpr int NO_MIN = std::numeric_limits<int>::min();
+    constexpr int NO_MAX = std::numeric_limits<int>::max();
 
-        if ((*argv)[1] != '-') {
-            switch ((*argv)[1]) {
+    bool clear_default_servers = true;
+
+    const std::unordered_map<std::string, Option> options = {
+        {"device", text(scsiDevice)},
+        {"source-device", cstr(sourceScsiDevice)},
+        {"driver", text(driverId)},
+        {"source-driver", text(sourceDriverId)},
+        {"datafile", cstr(dataFilename)},
+        {"cddb-directory", text(cddbLocalDbDir)},
+        {"tmpdir", text(tmpFileDir)},
+
+        {"rspeed", number(readingSpeed, 0, NO_MAX, "Illegal reading speed")},
+        {"speed", number(writingSpeed, 0, NO_MAX, "Illegal writing speed")},
+        {"capacity", number(userCapacity, 0, NO_MAX, "Illegal disk capacity (minutes)")},
+        {"paranoia-mode", number(paranoiaMode, 0, NO_MAX, "Illegal paranoia mode")},
+        {"buffers", number(fifoBuffers, NO_MIN, NO_MAX, "Illegal number of buffers")},
+        {"session", number(session, 1, NO_MAX, "Illegal session number", &sessionGiven)},
+        {"cddb-timeout", number(cddbTimeout, 1, NO_MAX, "Illegal CDDB timeout")},
+        {"tao-source-adjust",
+         number(taoSourceAdjust, 0, 99, "Illegal number of TAO link blocks")},
+        {"buffer-under-run-protection",
+         number(bufferUnderrunProtection, 0, 1,
+                "Illegal value for option --buffer-under-run-protection")},
+        {"write-speed-control",
+         Option{true,
+                [this](const std::string &v) {
+                    int val = atoi(v.c_str());
+                    if (val < 0 || val > 1) {
+                        log_message(-2, "Illegal value for option --write-speed-control: %s",
+                                    v.c_str());
+                        return false;
+                    }
+                    writeSpeedControl = val;
+                    return true;
+                }}},
+
+        {"remote",
+         Option{true,
+                [this](const std::string &v) {
+                    remoteFd = atoi(v.c_str());
+                    if (remoteFd < 0) {
+                        log_message(-2, "Invalid remote message file descriptor: %s", v.c_str());
+                        return false;
+                    }
+                    remoteMode = true;
+                    return true;
+                }}},
+        {"blank-mode",
+         Option{true,
+                [this](const std::string &v) {
+                    if (v == "full")
+                        blankingMode = CdrDriver::BLANK_FULL;
+                    else if (v == "minimal")
+                        blankingMode = CdrDriver::BLANK_MINIMAL;
+                    else {
+                        log_message(-2, "Illegal blank mode. Valid values: full minimal");
+                        return false;
+                    }
+                    return true;
+                }}},
+        {"read-subchan",
+         Option{true,
+                [this](const std::string &v) {
+                    if (v == "rw")
+                        readSubchanMode = TrackData::SUBCHAN_RW;
+                    else if (v == "rw_raw")
+                        readSubchanMode = TrackData::SUBCHAN_RW_RAW;
+                    else {
+                        log_message(-2, "Invalid argument after --read-subchan: %s", v.c_str());
+                        return false;
+                    }
+                    return true;
+                }}},
+        {"cddb-servers",
+         Option{true,
+                [this, &clear_default_servers](const std::string &v) {
+                    if (clear_default_servers) {
+                        clear_default_servers = false;
+                        cddbServerList.clear();
+                    }
+                    std::stringstream iss(v);
+                    std::string parsed;
+                    while (std::getline(iss, parsed, ' '))
+                        cddbServerList.push_back(parsed);
+                    return true;
+                }}},
+
+        {"eject", flag(eject)},
+        {"swap", flag(swap)},
+        {"query-string", flag(printQuery)},
+        {"multi", flag(multiSession)},
+        {"all-sessions", flag(allSessions)},
+        {"simulate", flag(writeSimulate)},
+        {"fast-toc", flag(fastToc)},
+        {"read-raw", flag(readRaw)},
+        {"no-mode2-mixed", flag(mode2Mixed, false)},
+        {"reload", flag(reload)},
+        {"no-utf8", flag(no_utf8)},
+        {"force", flag(force)},
+        {"keep", flag(keep)},
+        {"on-the-fly", flag(onTheFly)},
+        {"continue-on-read-errors", flag(continueOnReadErrors)},
+        {"save", flag(saveSettings)},
+        {"tao-source", flag(taoSource)},
+        {"keepimage", flag(keepImage)},
+        {"overburn", flag(overburn)},
+        {"full-burn", flag(fullBurn)},
+        {"with-cddb", flag(withCddb)},
+    };
+
+    std::vector<std::string> positional;
+    bool endOfOptions = false;
+
+    for (size_t i = 1; i < args.size(); i++) {
+        const std::string &arg = args[i];
+
+        // Anything else than an option is a positional argument (toc file).
+        // A lone "-" is positional too, and "--" ends the option list.
+        if (endOfOptions || arg.size() < 2 || arg[0] != '-') {
+            positional.push_back(arg);
+            continue;
+        }
+
+        if (arg == "--") {
+            endOfOptions = true;
+            continue;
+        }
+
+        if (arg[1] != '-') {
+            // Short options.
+            switch (arg[1]) {
             case 'h':
                 return 1;
-
-            case 'v':
-                if ((*argv)[2] != 0) {
-                    verbose = atoi((*argv) + 2);
-                } else {
-                    if (argc < 2) {
-                        log_message(-2, "Missing argument after: %s", *argv);
-                        return 1;
-                    } else {
-                        verbose = atoi(argv[1]);
-                        argc--, argv++;
-                    }
-                }
-                break;
 
             case 'n':
                 pause = false;
                 break;
 
-            default:
-                log_message(-2, "Illegal option: %s", *argv);
-                return 1;
+            case 'v':
+                if (arg.size() > 2) {
+                    verbose = atoi(arg.c_str() + 2);
+                } else if (i + 1 < args.size()) {
+                    verbose = atoi(args[++i].c_str());
+                } else {
+                    log_message(-2, "Missing argument after: %s", arg.c_str());
+                    return 1;
+                }
                 break;
-            }
-        } else {
 
-            if (strcmp((*argv) + 2, "help") == 0) {
+            default:
+                log_message(-2, "Illegal option: %s", arg.c_str());
                 return 1;
             }
-            if (strcmp((*argv) + 2, "device") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    scsiDevice = argv[1];
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "source-device") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    sourceScsiDevice = argv[1];
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "rspeed") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    readingSpeed = atol(argv[1]);
-                    if (readingSpeed < 0) {
-                        log_message(-2, "Illegal reading speed: %s", argv[1]);
-                        return 1;
-                    }
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "speed") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    writingSpeed = atol(argv[1]);
-                    if (writingSpeed < 0) {
-                        log_message(-2, "Illegal writing speed: %s", argv[1]);
-                        return 1;
-                    }
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "capacity") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    userCapacity = atol(argv[1]);
-                    if (userCapacity < 0) {
-                        log_message(-2, "Illegal disk capacity: %s minutes", argv[1]);
-                        return 1;
-                    }
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "blank-mode") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    if (strcmp(argv[1], "full") == 0) {
-                        blankingMode = CdrDriver::BLANK_FULL;
-                    } else if (strcmp(argv[1], "minimal") == 0) {
-                        blankingMode = CdrDriver::BLANK_MINIMAL;
-                    } else {
-                        log_message(-2, "Illegal blank mode. Valid values: full minimal");
-                        return 1;
-                    }
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "paranoia-mode") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    paranoiaMode = atol(argv[1]);
-                    if (paranoiaMode < 0) {
-                        log_message(-2, "Illegal paranoia mode: %s", argv[1]);
-                        return 1;
-                    }
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "remote") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    remoteFd = atol(argv[1]);
-                    if (remoteFd < 0) {
-                        log_message(-2, "Invalid remote message file descriptor: %s", argv[1]);
-                        return 1;
-                    }
-                    remoteMode = true;
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "eject") == 0) {
-                eject = true;
-            } else if (strcmp((*argv) + 2, "swap") == 0) {
-                swap = true;
-            } else if (strcmp((*argv) + 2, "query-string") == 0) {
-                printQuery = true;
-            } else if (strcmp((*argv) + 2, "multi") == 0) {
-                multiSession = true;
-            } else if (strcmp((*argv) + 2, "all-sessions") == 0) {
-                allSessions = true;
-            } else if (strcmp((*argv) + 2, "simulate") == 0) {
-                writeSimulate = true;
-            } else if (strcmp((*argv) + 2, "fast-toc") == 0) {
-                fastToc = true;
-            } else if (strcmp((*argv) + 2, "read-raw") == 0) {
-                readRaw = true;
-            } else if (strcmp((*argv) + 2, "no-mode2-mixed") == 0) {
-                mode2Mixed = false;
-            } else if (strcmp((*argv) + 2, "reload") == 0) {
-                reload = true;
-            } else if (strcmp((*argv) + 2, "no-utf8") == 0) {
-                no_utf8 = true;
-            } else if (strcmp((*argv) + 2, "force") == 0) {
-                force = true;
-            } else if (strcmp((*argv) + 2, "keep") == 0) {
-                keep = true;
-            } else if (strcmp((*argv) + 2, "on-the-fly") == 0) {
-                onTheFly = true;
-            } else if (strcmp((*argv) + 2, "continue-on-read-errors") == 0) {
-                continueOnReadErrors = true;
-            } else if (strcmp((*argv) + 2, "save") == 0) {
-                saveSettings = true;
-            } else if (strcmp((*argv) + 2, "tao-source") == 0) {
-                taoSource = true;
-            } else if (strcmp((*argv) + 2, "keepimage") == 0) {
-                keepImage = true;
-            } else if (strcmp((*argv) + 2, "overburn") == 0) {
-                overburn = true;
-            } else if (strcmp((*argv) + 2, "full-burn") == 0) {
-                fullBurn = true;
-            } else if (strcmp((*argv) + 2, "with-cddb") == 0) {
-                withCddb = true;
-            } else if (strcmp((*argv) + 2, "driver") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    driverId = argv[1];
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "source-driver") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    sourceDriverId = argv[1];
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "datafile") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    dataFilename = argv[1];
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "buffers") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    fifoBuffers = atoi(argv[1]);
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "session") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    session = atoi(argv[1]);
-                    sessionGiven = true;
-                    argc--, argv++;
-                    if (session < 1) {
-                        log_message(-2, "Illegal session number: %d", session);
-                        return 1;
-                    }
-                }
-            } else if (strcmp((*argv) + 2, "cddb-servers") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    if (clear_default_servers) {
-                        clear_default_servers = false;
-                        cddbServerList.clear();
-                    }
-                    {
-                        std::string parsed;
-                        std::stringstream iss(argv[1]);
-                        while (getline(iss, parsed, ' '))
-                            cddbServerList.push_back(parsed);
-                    }
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "cddb-directory") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    cddbLocalDbDir = argv[1];
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "tmpdir") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    tmpFileDir = argv[1];
-                    argc--, argv++;
-                }
-            } else if (strcmp((*argv) + 2, "cddb-timeout") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    cddbTimeout = atoi(argv[1]);
-                    argc--, argv++;
-                    if (cddbTimeout < 1) {
-                        log_message(-2, "Illegal CDDB timeout: %d", cddbTimeout);
-                        return 1;
-                    }
-                }
-            } else if (strcmp((*argv) + 2, "tao-source-adjust") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    taoSourceAdjust = atoi(argv[1]);
-                    argc--, argv++;
-                    if (taoSourceAdjust < 0 || taoSourceAdjust >= 100) {
-                        log_message(-2, "Illegal number of TAO link blocks: %d", taoSourceAdjust);
-                        return 1;
-                    }
-                }
-            } else if (strcmp((*argv) + 2, "buffer-under-run-protection") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    int val = atoi(argv[1]);
-                    argc--, argv++;
-                    if (val < 0 || val > 1) {
-                        log_message(
-                            -2, "Illegal value for option --buffer-under-run-protection: %d", val);
-                        return 1;
-                    }
-                    bufferUnderrunProtection = val;
-                }
-            } else if (strcmp((*argv) + 2, "write-speed-control") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    int val = atoi(argv[1]);
-                    argc--, argv++;
-                    if (val < 0 || val > 1) {
-                        log_message(-2, "Illegal value for option --write-speed-control: %d", val);
-                        return 1;
-                    }
-                    writeSpeedControl = val;
-                }
-            } else if (strcmp((*argv) + 2, "read-subchan") == 0) {
-                if (argc < 2) {
-                    log_message(-2, "Missing argument after: %s", *argv);
-                    return 1;
-                } else {
-                    if (strcmp(argv[1], "rw") == 0) {
-                        readSubchanMode = TrackData::SUBCHAN_RW;
-                    } else if (strcmp(argv[1], "rw_raw") == 0) {
-                        readSubchanMode = TrackData::SUBCHAN_RW_RAW;
-                    } else {
-                        log_message(-2, "Invalid argument after %s: %s", argv[0], argv[1]);
-                        return 1;
-                    }
-
-                    argc--, argv++;
-                }
-            } else {
-                log_message(-2, "Illegal option: %s", *argv);
-                return 1;
-            }
+            continue;
         }
 
-        argc--, argv++;
+        const std::string name = arg.substr(2);
+        if (name == "help")
+            return 1;
+
+        const auto opt = options.find(name);
+        if (opt == options.end()) {
+            log_message(-2, "Illegal option: %s", arg.c_str());
+            return 1;
+        }
+
+        std::string value;
+        if (opt->second.hasArg) {
+            if (i + 1 >= args.size()) {
+                log_message(-2, "Missing argument after: %s", arg.c_str());
+                return 1;
+            }
+            value = args[++i];
+        }
+
+        if (!opt->second.handler(value))
+            return 1;
     }
 
-    if (commandInfo.needTocFile && argc < 1) {
+    if (commandInfo.needTocFile && positional.empty()) {
         log_message(-2, "Missing toc-file.");
         return 1;
     }
 
-    if (argc > 1 && !commandInfo.multipleTocFiles) {
+    if (positional.size() > 1 && !commandInfo.multipleTocFiles) {
         log_message(-2, "Expecting only one toc-file.");
         return 1;
     }
 
-    for (; argc > 0; argc--, argv++)
-        tocFiles.push_back(*argv);
+    tocFiles = std::move(positional);
 
     if (!tocFiles.empty())
         tocFile = tocFiles.front();

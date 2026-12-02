@@ -62,6 +62,10 @@ class TocEdit : public Glib::Object
     bool editable() const { return (editBlocked_ == 0); }
     bool empty() const { return empty_; }
 
+    // True if the TOC has actual sample data to write. A TOC read from a
+    // disc without its samples (e.g. a fast TOC read) has none.
+    bool hasSamples() const { return !nodata_ && toc_ && toc_->length().samples() > 0; }
+
     // returns and resets update level
     unsigned long updateLevel();
 
