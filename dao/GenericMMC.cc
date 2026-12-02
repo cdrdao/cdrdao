@@ -499,9 +499,17 @@ int GenericMMC::performPowerCalibration()
             sense[13] == 0x0) {
             log_message(2, "Power calibration not supported.");
             return 0;
-        } /* else fall trough */
+        }
+
+        // Print the drive's sense data, which says why calibration failed.
+        scsiIf_->printError();
     }
-    log_message(-2, "Power calibration failed.");
+
+    log_message(-2, "Power calibration failed: the drive could not determine the laser power "
+                    "for this disc.");
+    log_message(-2, "The disc's power calibration area may be worn or used up, which is common "
+                    "on rewritten CD-RW discs.");
+    log_message(-2, "Try blanking the disc (cdrdao blank) or using a new disc.");
     return 1;
 }
 
@@ -581,7 +589,6 @@ int GenericMMC::setWriteParameters(unsigned long variant)
     }
 
     log_message(4, "Toc type: 0x%x", mp[8]);
-
     if (setModePage(mp, sizeof(mp), mpHeader, NULL, 0) != 0) {
         log_message(-2, "Cannot set write parameters mode page.");
         return 1;
@@ -1495,8 +1502,10 @@ DiskInfo *GenericMMC::diskInfo()
                 diskInfo_.lastTrackNr -= 1;
 
                 if (getStartOfSession(&(diskInfo_.thisSessionLba)) == 0) {
-                    // reserve space for pre-gap after lead-in
-                    diskInfo_.thisSessionLba += 150;
+                    // The next writable address reported by the drive is the
+                    // start of the first track's data (index 1), i.e. where an
+                    // ISO image must be placed (see 'mkisofs -C'). The pre-gap
+                    // is written 150 blocks before it, so nothing is added.
                 } else {
                     // try to guess start of data area from start of lead-in
                     // reserve space for 4500 lead-in and 150 pre-gap sectors
