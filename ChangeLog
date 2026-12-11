@@ -2,9 +2,70 @@
   cdrdao 1.3.0 (unreleased)
 --------------------------------------------------------------------------
 
- o  New 'disc-health' command: scans the audio tracks of a CD and reports
-    the LBA ranges of correctable and uncorrectable read errors (C2 errors,
-    unreadable sectors) as JSON
+ o  gcdmaster port to gtkmm 4 / sigc++ 3.0 (Denis Leroy):
+    - many dialogs redesign
+    - new drive selector with dynamic device monitoring (hot-plug) on
+      Linux, FreeBSD, NetBSD, macOS and Windows
+    - threaded background task manager replaces the old job queue
+    - visual progress in the audio view replaces the progress dialog
+    - removed GSettings, settings now stored in .config directory
+    - separate audio play marker
+
+ o  cdrdao basic support for Blue Book (Enhanced CD) and multi-session
+    discs (DL)
+
+ o  cdrdao commands changes (DL):
+    - new disc-health command (scan and report errors with LBA ranges)
+    - new eject command
+    - disc-id and disc-info renamed for consistency, previous spellings
+      still accepted
+    - read-toc prints to stdout when no toc file is given
+    - fast toc read support
+    - cdtext command prints per-track headers
+
+ o  Improved disk-info and burning speeds for CD-RW media (InfoLibre, DL)
+
+ o  FLAC audio file support, using FLAC++ and libsamplerate (DL)
+
+ o  New toc2cdt utility to generate raw CD-TEXT packs from a TOC file (s09bQ5)
+
+ o  toc2mp3: new -r option to select VBR encoding (Michael Ortmann)
+
+ o  Replaced the old PCCTS/ANTLR 1.33 generated TOC parser with a simpler
+    AI-written parser (DL)
+
+ o  Many CD-TEXT fixes (Bryan Cain, DL):
+    - fixed double-width nul terminator handling and non-ASCII writing
+    - CD-TEXT no longer discarded with undefined language codes
+    - missing CD-TEXT fields are now warnings (override with --force)
+    - protection against incorrect CD-TEXT track numbers (David Mandelberg)
+    - CD-TEXT writing can be disabled even when the drive supports it
+
+ o  Read fixes:
+    - fixed read-cd pregap calculation (Bryan Cain)
+    - pre-gap (P) flag read from the sub-channel to place pre-gaps
+      correctly (DL)
+    - fixed missing pregaps and ISRCs, incorrect ISRCs with paranoia (DL)
+    - device reading speed set before extraction (DL)
+
+ o  Raw writing uses the ATIP time in the lead-in Q sub-channel and
+    inverts the Q CRC in 16-byte P-Q mode (kmikita)
+
+ o  CDDB fixes for multiple and single exact match responses (Stephan
+    Neuhaus, DL)
+
+ o  Fixed RicohSetWriteOptions() (Michael Ortmann), buffer underflow check
+    for setModePage commands (DL)
+
+ o  Security fix: avoid shell invocation in contrib/psxcopy cdjob (Pengyu)
+
+ o  Build and portability:
+    - C++17 is now required
+    - Windows, FreeBSD, NetBSD and DragonFly build fixes (Michael Ortmann,
+      Jason E. Hale, DL)
+    - fixed LAME library detection (Michael Ortmann)
+    - code base reformatted with clang-format
+    - new cdemu-based tests
 
 --------------------------------------------------------------------------
   cdrdao 1.2.6 (2025-12-05)

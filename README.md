@@ -36,7 +36,7 @@ Cdrdao access ATAPI devices through the same interface as used for SCSI devices.
 The same applies for USB and parallel port devices: cdrdao supports them but the operating system must present them as SCSI devices.
 
 ### Older non-standard Devices
-Cdrdao supports a number of older non-MMC devices. See the file `README.old` for more information.
+Cdrdao supports a number of older non-MMC devices. See https://cdrdao.sourceforge.net/drives.html.old for more information.
 
 ## Features
 ### Digital Audio Extraction

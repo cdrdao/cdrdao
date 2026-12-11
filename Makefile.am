@@ -21,7 +21,6 @@ EXTRA_DIST =		\
 	README.PlexDAE	\
 	specs/cdrdao.fedora.spec.in	\
 	aspi.reg	\
-	cdrdao.lsm	\
 	testtocs	\
 	contrib
 

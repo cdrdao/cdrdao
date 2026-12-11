@@ -1,4 +1,4 @@
-.TH GCDMASTER 1 "Oct 10, 1999"
+.TH GCDMASTER 1 "Dec 11, 2026"
 .SH NAME
 gcdmaster \- Graphical front end to cdrdao for composing audio CDs
 .SH SYNOPSIS

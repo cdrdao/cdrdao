@@ -1,9 +1,9 @@
-.TH CDRDAO 1 "Jan 18, 2006"
+.TH CDRDAO 1 "Dec 11, 2026" "cdrdao 1.3.0"
 .SH NAME
 cdrdao \- reads and writes CDs in disc-at-once mode
 .SH SYNOPSIS
 .B cdrdao
-.RB { show-toc|toc-info|toc-size|read-toc|read-cd|read-cddb|show-data|read-test|disk-info|disc-health|discid|msinfo|drive-info|unlock|scanbus|simulate|write|copy|blank }
+.RB { show-toc|toc-info|toc-size|read-toc|read-cd|read-cddb|show-data|read-test|disc-info|disc-health|disc-id|msinfo|drive-info|cdtext|unlock|blank|scanbus|simulate|write|copy|eject|version }
 .RB [ --device
 .IR device ]
 .RB [ --source-device
@@ -15,14 +15,16 @@ cdrdao \- reads and writes CDs in disc-at-once mode
 .RB [ --simulate ]
 .RB [ --speed
 .IR writing-speed ]
+.RB [ --rspeed
+.IR reading-speed ]
 .RB [ --blank-mode
 .IR mode]
 .RB [ --datafile
 .IR file ]
 .RB [ --read-raw ]
 .RB [ --read-subchan
-.RB [ --no-mode2-mixed ]
 .IR mode ]
+.RB [ --no-mode2-mixed ]
 .RB [ --tao-source ]
 .RB [ --tao-source-adjust
 .IR link-blocks ]
@@ -30,10 +32,19 @@ cdrdao \- reads and writes CDs in disc-at-once mode
 .RB [ --buffers
 .IR buffer-count ]
 .RB [ --multi ]
+.RB [ --buffer-under-run-protection
+.IR 0|1 ]
+.RB [ --write-speed-control
+.IR 0|1 ]
 .RB [ --overburn ]
+.RB [ --full-burn ]
+.RB [ --capacity
+.IR minutes ]
 .RB [ --eject ]
 .RB [ --swap ]
-.RB [ --session ]
+.RB [ --session
+.IR session-nr ]
+.RB [ --all-sessions ]
 .RB [ --force ]
 .RB [ --reload ]
 .RB [ --keepimage ]
@@ -48,14 +59,27 @@ cdrdao \- reads and writes CDs in disc-at-once mode
 .IR timeout ]
 .RB [ --cddb-directory
 .IR directory ]
+.RB [ --query-string ]
+.RB [ --retries
+.IR count ]
+.RB [ --verify ]
+.RB [ --start-lba
+.IR lba ]
+.RB [ --end-lba
+.IR lba ]
+.RB [ --max-errors
+.IR count ]
+.RB [ --report
+.IR file ]
+.RB [ --no-utf8 ]
 .RB [ --tmpdir
 .IR directory ]
 .RB [ --keep ]
 .RB [ --save ]
 .RB [ -n ]
-.RB [ -v 
+.RB [ -v
 .IR verbose-level ]
-.RI toc-file
+.RI [ toc-file | iso-image ...]
 .SH DESCRIPTION
 .I cdrdao
 creates audio and data CD-Rs in disk-at-once (DAO) mode driven by a description
@@ -69,20 +93,37 @@ tracks where 2 second gaps would be kind of irritating.
 Instead of a
 .I toc-file
 a cue file (used by a famous DOS/Windows mastering tool) may be used. See
-the CUE FILES section for more details. 
+the CUE FILES section for more details.
+
+Several
+.I toc-files
+and ISO9660 images may be given to the
+.BR write ,
+.BR simulate ,
+.BR show-toc ,
+.BR toc-info ,
+.B toc-size
+and
+.B msinfo
+commands, one per session, to create a multi-session disc such as an
+Enhanced CD (Blue Book). See the MULTI-SESSION DISCS section.
 
 .SH COMMANDS
 .TP
 The first argument must be one of the following commands:
 .TP
 .BI show-toc
-Print out a summary about what will be written to the CD-R.  
+Print out a summary about what will be written to the CD-R. With several
+.I toc-files
+or ISO images, each session is shown with its start address.
 .TP
 .BI toc-info
-Prints out short toc-file summary.
+Prints out short toc-file summary. With several sessions, the end of the
+data on the disc, including the session overhead, is printed as well.
 .TP
 .BI toc-size
-Prints total number of blocks for toc.
+Prints total number of blocks for toc. With several sessions, the number of
+blocks used on the disc, including the session overhead, is printed.
 .TP
 .BI read-toc
 Analyze each track of the inserted CD and create a
@@ -93,16 +134,25 @@ use
 .BI read-cd
 for this purpose.
 
+If no
+.I toc-file
+is given the toc is printed to standard output.
 You can specify a filename for the data file via the
 .BI \--datafile
-option.
+option. The session to read can be selected with
+.BR --session ,
+or all sessions can be read with
+.BR --all-sessions .
 .TP
 .BI read-cd
 Copies all tracks of the inserted CD to an image file and creates a corresponding
 .I toc-file.
 The name of the image file defaults to "data.bin" if no
 .BI --datafile
-option is given.
+option is given. The session to read can be selected with
+.BR --session ,
+or all sessions can be read with
+.BR --all-sessions .
 .TP
 .BI read-cddb
 Tries to retrieve title and artist data from a CDDB server for the CD
@@ -124,10 +174,13 @@ This will also check the communication with the slave process that is
 responsible for writing the audio data to the CD-recorder. Mainly used
 for testing.
 .TP
-.BI disk-info
+.BI disc-info
 Shows information about the inserted CD-R. If the CD-R has an open session
 it will also print the start of the last and current session which is
 used by mkisofs to create an image for a second or higher session.
+The former spelling
+.B disk-info
+is still accepted.
 .TP
 .BI disc-health
 Reads all audio sectors of the inserted CD slowly and reports the sectors
@@ -169,15 +222,35 @@ sectors scanned so far are reported (\fIaborted\fR and \fIabortReason\fR are set
 if no errors were found, 2 if errors were found and 1 if the scan failed or
 was aborted.
 .TP
-.BI discid
-Prints out CDDB information.
+.BI disc-id
+Reads the toc of the inserted CD and prints out its CDDB information,
+retrieved from the CDDB servers. With
+.B --query-string
+only the CDDB query string is printed. The former spelling
+.B discid
+is still accepted.
 .TP
 .BI msinfo
 Shows information required for creating multi session disks with
-mkisofs. The output is meant for processing by scripts.
+mkisofs, as "\fIlast-session-start\fR,\fInext-session-start\fR" (the
+value for the
+.B -C
+option of mkisofs). The output is meant for processing by scripts. The
+exit status is 0 if the disc is appendable, 2 if it is not empty and not
+appendable, 3 if its state cannot be determined and 1 on error.
+
+If
+.I toc-files
+or ISO images are given, no drive is used: the information is computed for
+a blank disc on which these sessions have been written. This is useful to
+build the ISO image of the next session before writing anything.
 .TP
 .BI drive-info
 Shows drive information.
+.TP
+.BI cdtext
+Reads and prints the CD-TEXT data of the inserted CD: the global items
+first, then the items of each track under a "Track N:" header.
 .TP
 .BI unlock
 Tries to unlock the recorder device after a failed write or simulation
@@ -204,6 +277,14 @@ but laser stays cold. It is a shortcut for
 .BI write
 Write the CD-R according to the specifications in the
 .I toc-file.
+An ISO9660 image may be given instead of a
+.I toc-file.
+If several
+.I toc-files
+or ISO images are given, each one is written as a separate session (see
+MULTI-SESSION DISCS). Multi-session writing requires the
+.B generic-mmc
+driver.
 .TP
 .BI copy
 Performs all steps to copy a CD. The device containing the source CD must
@@ -227,18 +308,35 @@ If option
 is given no image file is created and the data will be directly piped from
 the reading device to the CD recorder.
 
+All sessions of the source CD are copied, unless a single session is
+selected with option
+.BR --session .
+Copying several sessions requires the
+.B generic-mmc
+driver for the recorder. A warning is printed if a session does not start at
+the same address on the copy as on the source, since file systems in data
+sessions refer to absolute addresses.
+.TP
+.BI eject
+Ejects the medium.
+.TP
+.BI version
+Prints the version of cdrdao and exits.
+
 
 .SH OPTIONS
 .TP
-.BI \--device " [prot:]bus,id,lun"
-Sets the SCSI address of the CD-recorder in form of a bus/id/lun
-triple, e.g. '0,2,0' for the logical unit 0 of SCSI device with ID 2
-on bus 0. ATAPI devices can be specified by using the prefix 'ATAPI:',
-e.g. 'ATAPI:0,0,0'. On some systems a device node may be specified
-directly, e.g. '/dev/sg0' on Linux systems. Linux 2.6 users may also
-try the newer ATAPI interface with the 'ATA:' prefix.
+.BI \--device " device"
+Sets the CD device to use. cdrdao talks to the native SCSI/MMC interface of
+the operating system, the device is usually given as a device node, e.g.
+\(aq/dev/sr0\(aq on Linux, \(aq/dev/cd0\(aq on FreeBSD,
+\(aq/dev/rcd0d\(aq on NetBSD or \(aq/dev/disk4\(aq on macOS. Use the
+.B scanbus
+command to list the available devices. If this option is not given, cdrdao
+uses the device from the settings file, or else the first suitable drive
+it finds.
 .TP
-.BI \--source-device " [prot:]bus,id,lun"
+.BI \--source-device " device"
 Like above but used for the
 .BI copy
 command to specify the source device.
@@ -264,6 +362,14 @@ Like above but used for the device specified with option
 Set the writing speed to
 .I value.
 Default is the highest possible speed.
+.TP
+.BI \--buffer-under-run-protection " 0|1"
+Disables (0) or enables (1) the buffer under run protection of the
+recorder, if it supports it. Default is 1.
+.TP
+.BI \--write-speed-control " 0|1"
+Disables (0) or enables (1) the writing speed control by the drive, if it
+supports it. Default is 1.
 .TP
 .BI \--rspeed " value"
 Set the reading speed to
@@ -398,8 +504,11 @@ option has only an effect if option
 is given.
 .TP
 .BI \--fast-toc
-Only used for command
-.BI read-toc.
+Used for commands
+.BR read-toc ,
+.B read-cd
+and
+.BR copy .
 This option suppresses the pre-gap length and index mark extraction
 which
 speeds up the read-toc process. Standard 2 second pre-gaps (but no
@@ -429,6 +538,18 @@ By default cdrdao will not allow one to write more data on a medium than
 specified by the current medium. This option allows one to ignore this
 condition.
 .TP
+.BI \--full-burn
+Used with the
+.B generic-mmc-raw
+driver: burn up to the outer edge of the disc, using part of the lead-out
+area for data.
+.TP
+.BI \--capacity " minutes"
+Sets the capacity of the disc for
+.BR --full-burn .
+It must be given for blanks bigger than 80 minutes (90, 99, ...), since
+they report the capacity of an 80 minutes blank.
+.TP
 .BI \--eject
 Eject the CD-R after writing or write simulation.
 .TP
@@ -437,10 +558,31 @@ Swap the byte order of all samples that are send to the CD-recorder.
 .TP
 .BI \--session " session-nr"
 Used for
-.BI read-toc
+.BR read-toc ,
+.B read-cd
 and
-.BI read-cd
+.B copy
 to specify the session which should be processed on multi session CDs.
+The default is the first session for
+.B read-toc
+and
+.BR read-cd ,
+and all sessions for
+.BR copy .
+.TP
+.BI \--all-sessions
+Used for
+.B read-toc
+and
+.BR read-cd :
+read all sessions of the CD. Session 1 is written to the given
+.I toc-file
+and data file, session N to files with ".sN" inserted before the extension
+(e.g. "cd.s2.toc" and "data.s2.bin"). The resulting files can be written
+back with
+.B "cdrdao write cd.toc cd.s2.toc ..."
+Cannot be combined with
+.BR --session .
 .TP
 .BI \--reload
 Indicates that the tray may be opened before writing without prompting
@@ -518,21 +660,38 @@ successful connection can be established. For http proxy servers
 the first successful connected http proxy server will be used independent of
 the ability to connect to the target http server.
 
-Example: freedb.freedb.org:/~cddb/cddb.cgi
+The default server is gnudb.gnudb.org:80:/~cddb/cddb.cgi.
+
+Example: gnudb.gnudb.org:/~cddb/cddb.cgi
 .TP
 .BI \--cddb-timeout " timeout"
 Sets the timeout in seconds used for connections to CDDB servers.
+Default is 60.
 .TP
 .BI \--cddb-directory " directory"
 Specifies the local CDDB database directory where fetched CDDB records will
 be stored. If this option is not given a fetched CDDB record will not be stored
 locally.
 .TP
+.BI \--query-string
+Used for
+.BR disc-id :
+only print the CDDB query string, without contacting a CDDB server.
+.TP
+.BI \--no-utf8
+CD-TEXT data is normally shown and written to
+.I toc-files
+as UTF-8. With this option, non-ASCII characters are shown as octal
+escapes (\\NNN) in their original encoding, so that the output is pure
+ASCII.
+.TP
 .BI \--tmpdir " directory"
-Specifies the directory in which to store temporary data files created from decoding MP3 and Ogg Vorbis files. By default, "/tmp" is used.
+Specifies the directory in which to store temporary data files created from
+decoding MP3, Ogg Vorbis and FLAC files. By default, "/tmp" is used.
 .TP
 .BI \--keep
-Upon exit from cdrdao, do not delete temporary WAV files created from MP3 and Ogg Vorbis files.
+Upon exit from cdrdao, do not delete temporary WAV files created from MP3,
+Ogg Vorbis and FLAC files.
 .TP
 .BI \--save
 Saves some of the current options to the settings file
@@ -651,9 +810,16 @@ kHz sampling rate, stereo. Raw files must have the layout 'MSBLeft
 LSBLeft MSBRight LSBRight ...' (big endian byte order). WAVE files are
 expected to have little endian byte order. The option --swap reverses
 the expected byte order for all raw and WAVE files. Only filenames
-with a ".wav" ending are treated as WAVE files, all other names are
-assumed to be raw audio files. Use tools like sox(1) to convert other
-file formats to supported formats.
+with a ".wav" ending are treated as WAVE files.
+
+If cdrdao was built with the corresponding libraries, files ending in
+".mp3", ".ogg" and ".flac" are decoded to temporary WAVE files (see options
+.B --tmpdir
+and
+.BR --keep )
+before writing. FLAC files with another sample rate are resampled to 44.1
+kHz. All other names are assumed to be raw audio files. Use tools like
+sox(1) to convert other file formats to supported formats.
 
 Specifying a "-" as filename causes data to be read from STDIN. Currently
 only raw files are supported from STDIN.
@@ -878,15 +1044,64 @@ FILE "data_3.wav" 0
 
 .SH CUE FILES
 
-Cue files may be used wherever a
+Cue files (with a ".cue" extension) may be used wherever a
 .I toc-file
-is expected. The corresponding bin file is not taken from the FILE statement
-of a cue file but constructed from the cue file name by replacing ".cue" by
-".bin". The cue file must have exactly one FILE statement.
+is expected. They are converted internally to the toc format by the same
+code as the
+.BR cue2toc (1)
+utility; see its manual page for the supported CUE commands and their
+limitations. Use
+.BR cue2toc (1)
+to inspect or edit the result of the conversion.
 
-Currently, following track modes are supported: MODE1/2048, MODE1/2352,
-MODE2/2336, MODE2/2352. The CATALOG, ISRC and POSTGAP statements are
-parsed but not evaluated, yet. 
+.SH MULTI-SESSION DISCS
+
+cdrdao can write several sessions in one run, e.g. an Enhanced CD (Blue
+Book, also known as CD-Extra or CD Plus) made of an audio session followed
+by a data session:
+.nf
+.in +.5i
+cdrdao write --device /dev/sr0 audio.toc data.iso
+.in -.5i
+.fi
+
+Each
+.I toc-file
+or ISO9660 image on the command line is written as a separate session, in
+the given order. All sessions but the last are left open; the last one is
+closed unless
+.B --multi
+is given. If the disc in the recorder already has an open session, the new
+sessions are appended after it. Multi-session writing requires the
+.B generic-mmc
+driver. Sessions followed by another session must use the CD_ROM_XA toc
+type; a CD_DA toc is switched to CD_ROM_XA automatically.
+
+ISO9660 file systems store absolute sector addresses, so an image only
+mounts from the address it was built for (\fBmkisofs -C\fR \fIx,N\fR).
+cdrdao recognizes ISO9660 images, given in place of a
+.I toc-file,
+and relocates them to the address where their session starts on the disc,
+rewriting only the sectors that hold addresses. Images that cannot be
+relocated safely (El Torito boot images, UDF bridge, HFS hybrid, partition
+tables) are rejected. The address can also be computed beforehand with
+.B "cdrdao msinfo audio.toc"
+and passed to mkisofs.
+
+Use
+.BR show-toc ,
+.B toc-info
+or
+.B toc-size
+with the same arguments to check the session layout before writing.
+Multi-session discs can be read with
+.B read-toc
+or
+.B read-cd
+and option
+.BR --all-sessions ,
+and copied with
+.BR copy .
 
 .SH SETTINGS
 
@@ -912,15 +1127,17 @@ automatically written if the command line option
 is used but it is also possible to modify it manually. Following
 values are defined:
 .IP write_device
-Device used for operations 
-.I simulate, write, copy, blank, disk-info, disc-health
+Device used for operations
+.I simulate, write, copy, blank, disc-info, disc-health, disc-id, msinfo,
+.I drive-info
 and
 .I unlock.
 Corresponding option:
 .I --device
 .IP write_driver
 Driver (including driver options) that is used for operations
-.I simulate, write, copy, blank, disk-info, disc-health
+.I simulate, write, copy, blank, disc-info, disc-health, disc-id, msinfo,
+.I drive-info
 and
 .I unlock.
 Corresponding option:
@@ -929,6 +1146,12 @@ Corresponding option:
 Specifies writing speed. Corresponding option: --speed
 .IP write_buffers
 Specifies fifo buffers used for recording. Corresponding option: --buffers
+.IP full_burn
+Burn up to the outer edge of the disc. Corresponding option: --full-burn
+.IP user_capacity
+Disc capacity in minutes for --full-burn. Corresponding option: --capacity
+.IP read_speed
+Specifies reading speed. Corresponding option: --rspeed
 .IP read_device
 Device used for operations
 .I read-toc, read-cd
@@ -968,14 +1191,15 @@ Local directory where fetched CDDB records will be stored, used by
 Corresponding option:
 .I --cddb-directory
 .IP tmp_file_dir
-Directory where temporary WAV files will be created from decoding MP3 and Ogg Vorbis files. Corresponding option:
+Directory where temporary WAV files will be created from decoding MP3, Ogg
+Vorbis and FLAC files. Corresponding option:
 .I --tmpdir
 .LP
 .SH BUGS
 If the program is terminated during the write/simulation process used IPC
 resources may not be released. Use ipcs(8) and ipcrm(8) to delete them.
 .SH AUTHOR
-.ft CW
+.ft CR
 .nf
 \&Andreas Mueller mueller@daneb.ping.de [DEFUNCT]
 \&Denis Leroy <denis@poolshark.org>
@@ -983,4 +1207,13 @@ resources may not be released. Use ipcs(8) and ipcrm(8) to delete them.
 .ft R
 .fi
 .SH SEE ALSO
-.BR gcdmaster "(1), "cdrecord "(1), "cdda2wav "(1), "cdparanoia "(1), " sox "(1), "ipcs "(8), " ipcrm (8) 
+.BR gcdmaster (1),
+.BR cue2toc (1),
+.BR toc2cue (1),
+.BR toc2cddb (1),
+.BR toc2cdt (1),
+.BR mkisofs (1),
+.BR cdparanoia (1),
+.BR sox (1),
+.BR ipcs (8),
+.BR ipcrm (8)

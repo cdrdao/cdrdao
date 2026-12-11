@@ -130,17 +130,11 @@ AM_CPPFLAGS =					\
 
 man1_MANS = gcdmaster.man
 
-mimeinfodir = $(datadir)/mime-info
-mimeinfo_DATA = gcdmaster.keys gcdmaster.mime
-
 freedesktopdir = $(datadir)/mime/packages
 freedesktop_DATA = gcdmaster.xml
 
 desktopdir = $(datadir)/applications
 desktop_DATA = gcdmaster.desktop
-
-appregdir = $(datadir)/application-registry
-appreg_DATA = gcdmaster.applications
 
 icondir = $(datadir)/pixmaps
 icon_DATA = gcdmaster.png gcdmaster-doc.png
@@ -180,11 +174,9 @@ CLEANFILES = resources.cc resources.h
 
 EXTRA_DIST = \
 	$(man1_MANS)	\
-	$(mimeinfo_DATA)\
 	$(desktop_DATA)	\
 	$(icon_DATA)	\
 	$(freedesktop_DATA)	\
-	$(appreg_DATA)	\
 	ui/gresource.xml \
 	$(RESOURCE_DEPS) \
 	BUGS TASKS

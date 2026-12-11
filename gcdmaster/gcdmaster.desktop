@@ -8,3 +8,4 @@ Type=Application
 StartupNotify=true
 Categories=GTK;GNOME;Audio;AudioVideo;DiscBurning;
 Keywords=cdrom;cd;dvd;disc;burn;audio;
+MimeType=application/x-toc;application/x-cue;audio/x-mpegurl;
