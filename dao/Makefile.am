@@ -30,6 +30,7 @@ libdao_a_SOURCES = \
 	SonyCDU948.cc		\
 	ToshibaReader.cc	\
 	CdTextSubChannelEncoder.cc	\
+	DiscHealth.cc		\
 	Settings.cc		\
 	CDD2600Base.h		\
 	CDD2600.h		\
@@ -39,6 +40,7 @@ libdao_a_SOURCES = \
 	CdTextSubChannelEncoder.h	\
 	dao.h			\
 	data.h			\
+	DiscHealth.h		\
 	GenericMMC.h		\
 	GenericMMCraw.h		\
 	PlextorReader.h		\

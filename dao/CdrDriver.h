@@ -21,6 +21,7 @@
 #define __CDRDRIVER_H__
 
 #include "CdTextEncoder.h"
+#include "DiscHealth.h"
 #include "Msf.h"
 #include "ScsiIf.h"
 #include "SubChannel.h"
@@ -372,6 +373,12 @@ class CdrDriver
 
     // returns information about inserted medium
     virtual DiskInfo *diskInfo() { return 0; }
+
+    // Reads the audio area of the inserted CD and records the sectors that
+    // cannot be read cleanly in 'report' (see DiscHealth.h). Returns 0 on
+    // success (also if read errors were found), 1 if the scan could not be
+    // performed. The default implementation is not supported.
+    virtual int scanDiscHealth(const DiscHealthOptions &options, DiscHealthReport &report);
 
     // returns CDTEXT information
     std::vector<std::unique_ptr<CdTextItem>> generateCdTextItems();

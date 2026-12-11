@@ -240,6 +240,16 @@ class GenericMMC : public CdrDriver
     */
     int subChannelEncodingMode(TrackData::SubChannelMode) const override;
 
+    /*! \brief Scans the audio tracks for read errors.
+
+      Reads the audio sectors with READ CD (0xBE), requesting the C2 error
+      pointers (294 bytes per sector, appended to the 2352 bytes of audio
+      data). Sectors that cannot be read cleanly are re-read one by one. See
+      DiscHealth.h for the classification.
+      \return 0 if the scan was performed, 1 on error
+    */
+    int scanDiscHealth(const DiscHealthOptions &, DiscHealthReport &) override;
+
   protected:
     int scsiTimeout_;                        // Timeout for commands on the target
     Msf leadInStart_;                        // Start of lead-in
@@ -415,8 +425,8 @@ class GenericMMC : public CdrDriver
     /*!
       \brief retrieve mode of the track that starts at the specified trackStartLba.
 
-      Uses READ CD (0xBE) command with byte 9 == 0xF8 (SYNC + Header + Userdata + EDC_ECC + C2 and
-      block errors, No subchannels) to retrieve the sector addressed as trackStartLba. Uses
+      Uses READ CD (0xBE) command with byte 9 == 0xF8 (SYNC + Header + Userdata + EDC_ECC, no C2
+      error information, no subchannels) to retrieve the sector addressed as trackStartLba. Uses
       CdrDriver::determineSectorMode to identify track mode.
       \return TrackData::Mode
     */
@@ -431,6 +441,30 @@ class GenericMMC : public CdrDriver
                        TrackInfo *) override;
 
     int readCdTest(long lba, long len, int subChanMode) const;
+
+    // Result of 'healthRead()'.
+    struct HealthRead {
+        bool ok = false;        // data was transferred
+        bool recovered = false; // ... but the drive reports a recovered error
+        int senseKey = 0;
+        int asc = 0;
+        int ascq = 0;
+    };
+
+    long healthLeadOut_ = 0;     // start of lead-out, valid during a scan
+    int healthHardFailures_ = 0; // consecutive commands that failed because of the drive,
+                                 // not because of the disc
+
+    // Reads 'len' audio sectors at 'lba' into 'transferBuffer_', with the
+    // C2 error pointers appended to each sector if 'c2' is set.
+    HealthRead healthRead(long lba, long len, bool c2);
+    // Reads a sector far away from 'lba' to move the head and to make sure
+    // that the next read of 'lba' is not served from the drive's cache.
+    void healthSeekAway(long lba);
+    // Examines one sector. 'firstC2Bytes' > 0 if an earlier read of the
+    // sector had that many C2 flagged bytes, 'retries' is the number of
+    // re-reads allowed to get clean data.
+    SectorHealth healthSector(long lba, bool c2, int firstC2Bytes, int retries);
 
     /*!
       \brief Checks for ready status of the drive after a write operation. Disc must be inserted.

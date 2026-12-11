@@ -108,6 +108,11 @@ int main(int argc, char **argv)
     log_set_verbose(options.verbose);
     options.commitSettings(settings, settingsPath);
 
+    // The disc is scanned slowly by default: drives report fewer errors, and
+    // more reliable ones, at low speeds.
+    if (options.command == DISC_HEALTH && options.readingSpeed < 0)
+        options.readingSpeed = 4;
+
     Cdrdao cdrdao(options);
 
     // Just show version ? We're done.
@@ -277,6 +282,15 @@ int main(int argc, char **argv)
 
     case DISK_INFO:
         cdrdao.showDiskInfo(di, options.verbose);
+        break;
+
+    case DISC_HEALTH:
+        if (di->valid.empty && di->empty) {
+            log_message(-2, "Inserted disk is empty.");
+            exitCode = 1;
+            goto fail;
+        }
+        exitCode = cdrdao.discHealth(options, cdr);
         break;
 
     case CDTEXT:

@@ -3,7 +3,7 @@
 cdrdao \- reads and writes CDs in disc-at-once mode
 .SH SYNOPSIS
 .B cdrdao
-.RB { show-toc|toc-info|toc-size|read-toc|read-cd|read-cddb|show-data|read-test|disk-info|discid|msinfo|drive-info|unlock|scanbus|simulate|write|copy|blank }
+.RB { show-toc|toc-info|toc-size|read-toc|read-cd|read-cddb|show-data|read-test|disk-info|disc-health|discid|msinfo|drive-info|unlock|scanbus|simulate|write|copy|blank }
 .RB [ --device
 .IR device ]
 .RB [ --source-device
@@ -129,6 +129,46 @@ Shows information about the inserted CD-R. If the CD-R has an open session
 it will also print the start of the last and current session which is
 used by mkisofs to create an image for a second or higher session.
 .TP
+.BI disc-health
+Reads all audio sectors of the inserted CD slowly and reports the sectors
+that cannot be read cleanly, as a JSON document on standard output
+(messages and progress go to standard error). The report is meant to be
+processed by other programs, e.g. to display where on the disc the errors
+are located.
+
+The drive is asked to return the C2 error pointers along with the audio
+data. A sector is
+.I clean
+if it is read without errors,
+.I correctable
+if the first read had errors (C2 errors or a recovered read error) but a
+re-read returned clean data, and
+.I uncorrectable
+if C2 errors persist after all re-reads or the drive cannot read the sector
+at all. With
+.BI --verify
+every sector is read twice, sectors whose data differs are reported as
+correctable with cause "unstable". Standard MMC drives do not report the
+C1 (correctable) error rate, so this is an approximation. If the drive
+does not support C2 error pointers (reported as
+.I "c2Supported": false
+in the report) only unreadable sectors are detected. Data tracks are not
+scanned.
+
+The JSON document contains the drive and driver, the disc layout
+(\fIdisc\fR and \fItracks\fR), a \fIsummary\fR with the sector counts and an
+\fIerrors\fR list. Each entry of \fIerrors\fR is a range of adjacent sectors
+with the same \fIkind\fR (correctable or uncorrectable) and \fIcause\fR
+(recovered, unstable, c2 or unreadable), given as LBA and MM:SS:FF addresses,
+together with its track and with \fIpositionPct\fR / \fIendPositionPct\fR,
+the position along the program area from 0 (start of the first track, inner
+edge of the disc) to 100 (lead-out, outer edge).
+
+The default reading speed is 4. The scan can be interrupted with CTRL-C, the
+sectors scanned so far are reported (\fIaborted\fR and \fIabortReason\fR are set). The exit status is 0
+if no errors were found, 2 if errors were found and 1 if the scan failed or
+was aborted.
+.TP
 .BI discid
 Prints out CDDB information.
 .TP
@@ -224,6 +264,51 @@ Like above but used for the device specified with option
 Set the writing speed to
 .I value.
 Default is the highest possible speed.
+.TP
+.BI \--rspeed " value"
+Set the reading speed to
+.I value.
+Default is the highest possible speed, except for
+.BI disc-health
+where it is 4.
+.TP
+.BI \--retries " count"
+Used for
+.BI disc-health.
+Maximum number of times a suspicious sector is re-read to find out if it can
+be read without errors. Default is 3. Only the first sector of a run of
+uncorrectable sectors is re-read, the following ones are not.
+.TP
+.BI \--verify
+Used for
+.BI disc-health.
+Read each sector twice and report sectors whose data differs.
+.TP
+.BI \--start-lba " lba"
+Used for
+.BI disc-health.
+First sector to scan, default is the start of the first track.
+.TP
+.BI \--end-lba " lba"
+Used for
+.BI disc-health.
+Last sector to scan, default is the end of the last track.
+.TP
+.BI \--max-errors " count"
+Used for
+.BI disc-health.
+Stop the scan after
+.I count
+uncorrectable sectors (the results so far are reported, with
+\fIabortReason\fR set to "max-errors"). Reading a badly damaged area is very
+slow. Use 0 for no limit. Default is 2000.
+.TP
+.BI \--report " file"
+Used for
+.BI disc-health.
+Write the JSON report to
+.I file
+instead of standard output.
 .TP
 .BI \--blank-mode " mode"
 Sets the blanking mode. Available modes are
@@ -828,14 +913,14 @@ is used but it is also possible to modify it manually. Following
 values are defined:
 .IP write_device
 Device used for operations 
-.I simulate, write, copy, blank, disk-info
+.I simulate, write, copy, blank, disk-info, disc-health
 and
 .I unlock.
 Corresponding option:
 .I --device
 .IP write_driver
 Driver (including driver options) that is used for operations
-.I simulate, write, copy, blank, disk-info 
+.I simulate, write, copy, blank, disk-info, disc-health
 and
 .I unlock.
 Corresponding option:

@@ -48,6 +48,15 @@ Even if you specify a file name with a `.wav` extension the resulting file will 
 
 `read-cd` and `copy` will read the first track's pre-gap, too. If your drive cannot access these audio sectors which is usually indicated by read errors you will have to use driver option 0x40000.
 
+### Disc Health Scan
+`disc-health` reads all audio sectors of the inserted CD slowly (default speed 4) and prints a JSON report of the sectors that cannot be read cleanly: the drive is asked for the C2 error pointers of each sector, and suspicious sectors are re-read. The report lists the LBA ranges of the errors, classified as `correctable` (clean after a re-read) or `uncorrectable` (C2 errors or read errors that persist), with each range's position along the disc (`positionPct`, 0 is the inner edge and 100 the outer edge). Messages go to stderr, so the report can be piped to other tools:
+
+```
+cdrdao disc-health --device /dev/sr0 --rspeed 4 --retries 3 > health.json
+```
+
+Standard MMC drives do not report correctable (C1) errors, so "correctable" is an approximation; drives without C2 pointer support are flagged with `"c2Supported": false` in the report. See the man page for the options and the exit status.
+
 ### CD-TEXT Writing
 CD-TEXT data is read with `read-toc` or `read-cd` if your drive supports it (all recent devices) and will be stored in the TOC file. It is also possible to create the CD-TEXT data manually by editing the TOC file or by using the gcdmaster GUI. If you want to create your own CD-TEXT data be sure to add the fields `TITLE` and `PERFORMER` to all tracks.
 

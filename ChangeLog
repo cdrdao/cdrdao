@@ -1,4 +1,12 @@
 --------------------------------------------------------------------------
+  cdrdao 1.3.0 (unreleased)
+--------------------------------------------------------------------------
+
+ o  New 'disc-health' command: scans the audio tracks of a CD and reports
+    the LBA ranges of correctable and uncorrectable read errors (C2 errors,
+    unreadable sectors) as JSON
+
+--------------------------------------------------------------------------
   cdrdao 1.2.6 (2025-12-05)
 --------------------------------------------------------------------------
 

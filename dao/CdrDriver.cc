@@ -1000,6 +1000,13 @@ int CdrDriver::cdrVendor(Msf &code, const char **vendorId, const char **mediumTy
     return 0;
 }
 
+int CdrDriver::scanDiscHealth(const DiscHealthOptions &, DiscHealthReport &)
+{
+    log_message(-2, "The driver '%s' does not support scanning the disc health.", driverName_);
+    log_message(-2, "Use option '--driver generic-mmc' to force the generic MMC driver.");
+    return 1;
+}
+
 // Sends SCSI command via 'scsiIf_'.
 // return: see 'ScsiIf::sendCmd()'
 int CdrDriver::sendCmd(const unsigned char *cmd, int cmdLen, const unsigned char *dataOut,

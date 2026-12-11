@@ -20,6 +20,7 @@
 #include <config.h>
 
 #include <algorithm>
+#include <chrono>
 #include <assert.h>
 #include <string.h>
 #include <time.h>
@@ -2942,6 +2943,493 @@ int GenericMMC::RicohSetWriteOptions(const DriveInfo *di)
         log_message(-2, "Cannot set Ricoh mode page 30.");
         return 1;
     }
+
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+//   Disc health scan
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+// C2 error pointers: one bit per byte of the audio data of a sector.
+const long HEALTH_C2_LEN = AUDIO_BLOCK_LEN / 8;
+// Sectors per READ CD command while the disc is read cleanly.
+const long HEALTH_CHUNK = 16;
+// Distance of the sector that is read to move the head away (~40 seconds).
+const long HEALTH_SEEK_DISTANCE = 3000;
+// Check that the drive is still alive after this many consecutive unreadable
+// sectors.
+const long HEALTH_ALIVE_CHECK = 30 * 75;
+// Give up after this many consecutive commands that fail because of the
+// drive (timeout, not ready, hardware error).
+const int HEALTH_MAX_HARD_FAILURES = 5;
+// Timeout of one READ CD in seconds. A healthy drive needs far less, and the
+// default of 30 seconds makes the scan of a damaged area crawl.
+const int HEALTH_TIMEOUT = 10;
+// Seconds between two progress messages if the scan is slow.
+const int HEALTH_PROGRESS_INTERVAL = 2;
+
+} // namespace
+
+// Reads 'len' sectors with READ CD, requesting only the user data (audio) and,
+// if 'c2' is set, the C2 error pointers.
+GenericMMC::HealthRead GenericMMC::healthRead(long lba, long len, bool c2)
+{
+    HealthRead res;
+    u8 cmd[12];
+    long blockLen = AUDIO_BLOCK_LEN + (c2 ? HEALTH_C2_LEN : 0);
+
+    assert(len * blockLen <= scsiMaxDataLen_);
+
+    memset(cmd, 0, sizeof(cmd));
+    cmd[0] = 0xbe; // READ CD
+    cmd[2] = lba >> 24;
+    cmd[3] = lba >> 16;
+    cmd[4] = lba >> 8;
+    cmd[5] = lba;
+    cmd[6] = len >> 16;
+    cmd[7] = len >> 8;
+    cmd[8] = len;
+    cmd[9] = 0x10 | (c2 ? 0x02 : 0); // user data, C2 error pointers (294 bytes)
+    cmd[10] = 0;                     // no sub-channel data
+
+    auto t0 = std::chrono::steady_clock::now();
+    int ret = sendCmd(cmd, 12, NULL, 0, transferBuffer_, len * blockLen, 0);
+    long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - t0)
+                  .count();
+
+    if (ret == 0) {
+        log_message(4, "[health] READ CD lba %ld len %ld c2 %d: ok, %ld ms", lba, len, c2, ms);
+        res.ok = true;
+        healthHardFailures_ = 0;
+        return res;
+    }
+
+    // No sense data: the command did not complete (e.g. timeout, device
+    // gone).
+    if (ret != 2) {
+        log_message(4, "[health] READ CD lba %ld len %ld c2 %d: no sense data (ret %d), %ld ms",
+                    lba, len, c2, ret, ms);
+        healthHardFailures_++;
+    }
+
+    if (ret == 2) {
+        int senseLen = 0;
+        const u8 *sense = scsiIf_->getSense(senseLen);
+
+        if (sense != NULL && senseLen > 2) {
+            switch (sense[0] & 0x7f) {
+            case 0x70: // fixed format
+            case 0x71:
+                res.senseKey = sense[2] & 0x0f;
+                if (senseLen > 12)
+                    res.asc = sense[12];
+                if (senseLen > 13)
+                    res.ascq = sense[13];
+                break;
+            case 0x72: // descriptor format
+            case 0x73:
+                res.senseKey = sense[1] & 0x0f;
+                res.asc = sense[2];
+                res.ascq = sense[3];
+                break;
+            }
+        }
+
+        // RECOVERED ERROR: the data was transferred, but only after the
+        // drive had to use its error recovery.
+        if (res.senseKey == 1) {
+            res.ok = true;
+            res.recovered = true;
+        }
+
+        log_message(4, "[health] READ CD lba %ld len %ld c2 %d: FAILED, %ld ms, sense %x/%02x/%02x",
+                    lba, len, c2, ms, res.senseKey, res.asc, res.ascq);
+
+        // NOT READY and HARDWARE ERROR are no read errors of the disc: the
+        // drive itself is in trouble. Anything else (e.g. MEDIUM ERROR)
+        // proves that the drive is alive.
+        if (res.senseKey == 2 || res.senseKey == 4)
+            healthHardFailures_++;
+        else
+            healthHardFailures_ = 0;
+    }
+
+    return res;
+}
+
+void GenericMMC::healthSeekAway(long lba)
+{
+    long target = lba + HEALTH_SEEK_DISTANCE;
+
+    if (target >= healthLeadOut_)
+        target = lba - HEALTH_SEEK_DISTANCE;
+
+    if (target < 0)
+        return;
+
+    log_message(4, "[health] seek away from %ld to %ld", lba, target);
+    healthRead(target, 1, false);
+}
+
+SectorHealth GenericMMC::healthSector(long lba, bool c2, int firstC2Bytes, int retries)
+{
+    SectorHealth res;
+    const bool suspect = firstC2Bytes > 0;
+    log_message(4, "[health] examine sector %ld: firstC2Bytes %d retries %d", lba, firstC2Bytes,
+                retries);
+    // A sector that is not known to be bad is read once for free.
+    const int reads = suspect ? retries : retries + 1;
+    int maxC2 = firstC2Bytes;
+    bool readError = false;
+    DiscHealthRange::Cause lastCause = DiscHealthRange::C2;
+
+    for (int i = 0; i < reads; i++) {
+        if (suspect || i > 0)
+            healthSeekAway(lba);
+
+        HealthRead r = healthRead(lba, 1, c2);
+
+        if (r.ok) {
+            int cnt = c2 ? discHealthC2Count(transferBuffer_ + AUDIO_BLOCK_LEN, HEALTH_C2_LEN) : 0;
+
+            if (cnt == 0) {
+                if (suspect || i > 0 || r.recovered) {
+                    res.status = SectorHealth::CORRECTABLE;
+                    res.cause = DiscHealthRange::RECOVERED;
+                    res.c2Bytes = maxC2;
+                }
+                return res;
+            }
+
+            maxC2 = std::max(maxC2, cnt);
+            lastCause = DiscHealthRange::C2;
+        } else {
+            if (!readError) {
+                res.senseKey = r.senseKey;
+                res.asc = r.asc;
+                res.ascq = r.ascq;
+            }
+            readError = true;
+            lastCause = DiscHealthRange::UNREADABLE;
+        }
+    }
+
+    res.status = SectorHealth::UNCORRECTABLE;
+    res.cause = lastCause;
+    res.c2Bytes = maxC2;
+    log_message(4, "[health] sector %ld uncorrectable (%s)", lba,
+                lastCause == DiscHealthRange::C2 ? "c2" : "unreadable");
+    return res;
+}
+
+int GenericMMC::scanDiscHealth(const DiscHealthOptions &opts, DiscHealthReport &rep)
+{
+    int nEntries = 0;
+    CdToc *toc = getToc(1, &nEntries);
+
+    if (toc == NULL) {
+        log_message(-2, "Cannot read the TOC of the disc.");
+        return 1;
+    }
+
+    if (nEntries < 2) {
+        log_message(-2, "No tracks on disc.");
+        delete[] toc;
+        return 1;
+    }
+
+    const int nTracks = nEntries - 1; // without the lead-out
+
+    rep.tracks.clear();
+    rep.ranges.clear();
+    rep.summary = DiscHealthSummary();
+    rep.c2Supported = true;
+    rep.aborted = false;
+    rep.verify = opts.verify;
+    rep.retries = opts.retries;
+    rep.readSpeed = opts.readSpeed;
+    rep.firstLba = toc[0].start;
+    rep.leadOutLba = toc[nTracks].start;
+
+    for (int i = 0; i < nTracks; i++) {
+        DiscHealthTrack t;
+        t.number = toc[i].track;
+        t.startLba = toc[i].start;
+        t.endLba = toc[i + 1].start - 1;
+        t.audio = (toc[i].adrCtl & 0x04) == 0;
+        rep.tracks.push_back(t);
+    }
+
+    delete[] toc;
+
+    long scanStart = std::max(opts.startLba < 0 ? rep.firstLba : opts.startLba, rep.firstLba);
+    long scanEnd = std::min(opts.endLba < 0 ? rep.leadOutLba - 1 : opts.endLba, rep.leadOutLba - 1);
+
+    long audioSectors = 0;
+    for (const auto &t : rep.tracks) {
+        if (t.audio && t.startLba <= scanEnd && t.endLba >= scanStart)
+            audioSectors += std::min(t.endLba, scanEnd) - std::max(t.startLba, scanStart) + 1;
+    }
+
+    if (audioSectors == 0) {
+        log_message(-2, "There are no audio sectors to scan in the selected range.");
+        return 1;
+    }
+
+    rep.scanStartLba = scanStart;
+    rep.scanEndLba = scanStart - 1;
+
+    // The speed is set again right before the scan: some drives lower it
+    // during the analysis of the disc.
+    if (selectSpeed() != 0)
+        log_message(-1, "Cannot set the read speed, using the drive's default.");
+
+    // Use a short command timeout during the scan, restored on exit.
+    struct TimeoutGuard {
+        ScsiIf &scsi;
+        int old;
+        TimeoutGuard(ScsiIf &s) : scsi(s), old(s.timeout(getenv("HEALTH_TMO") ? atoi(getenv("HEALTH_TMO") ) : HEALTH_TIMEOUT)) {}
+        ~TimeoutGuard() { scsi.timeout(old); }
+    } timeoutGuard(*scsiIf_);
+
+    // EXPERIMENT: read-retry count override
+    unsigned char exPage[16], exOrig[16], exHdr[8];
+    bool exSet = false;
+    if (getenv("HEALTH_RETRY")) {
+        if (getModePage(1, exPage, 16, exHdr, NULL, 1) == 0) {
+            memcpy(exOrig, exPage, 16);
+            log_message(2, "[exp] mode page 1: len %d flags %02x retry %d", exPage[1], exPage[2], exPage[3]);
+            exPage[3] = atoi(getenv("HEALTH_RETRY"));
+            exPage[0] &= 0x3f;
+            exSet = setModePage(exPage, 16, exHdr, NULL, 1) == 0;
+            log_message(2, "[exp] set retry %d: %s", exPage[3], exSet ? "ok" : "failed");
+        }
+    }
+    struct ExRestore {
+        GenericMMC *d; unsigned char *orig; unsigned char *hdr; bool on;
+        ~ExRestore() { if (on) d->setModePage(orig, 16, hdr, NULL, 0); }
+    } exRestore{this, exOrig, exHdr, exSet};
+
+    bool c2 = true;
+    bool c2Confirmed = false; // a read with C2 pointers succeeded
+    const long blockLen = AUDIO_BLOCK_LEN + HEALTH_C2_LEN;
+    const long chunk = std::max(1L, std::min(HEALTH_CHUNK, scsiMaxDataLen_ / blockLen));
+    long unreadableRun = 0; // consecutive unreadable sectors
+    long badRun = 0;        // consecutive uncorrectable sectors
+    long lastProgress = scanStart - 75;
+    time_t lastProgressTime = time(NULL);
+    bool stop = false;
+    DiscHealthCollector collector(rep);
+
+    healthLeadOut_ = rep.leadOutLba;
+    healthHardFailures_ = 0;
+
+    // Prints the position every second of audio, and also every few seconds
+    // of real time so that a slow scan (damaged disc) is seen to be alive.
+    auto progress = [&](long lba) {
+        time_t now = time(NULL);
+
+        if (lba - lastProgress >= 75 || now - lastProgressTime >= HEALTH_PROGRESS_INTERVAL) {
+            lastProgress = lba;
+            lastProgressTime = now;
+            log_message(1, "%s  (%ld errors)\r", Msf(lba).str(),
+                        rep.summary.correctable + rep.summary.uncorrectable);
+        }
+    };
+
+    // The drive stopped responding: the results so far are still reported.
+    auto driveDead = [&]() {
+        if (healthHardFailures_ < HEALTH_MAX_HARD_FAILURES)
+            return false;
+
+        log_message(-2, "The drive does not respond anymore, aborting the scan.");
+        rep.aborted = true;
+        rep.abortReason = "drive";
+        stop = true;
+        return true;
+    };
+
+    log_message(1, "Scanning %ld audio sectors (%s)...", audioSectors, Msf(audioSectors).str());
+
+    for (auto &t : rep.tracks) {
+        if (stop)
+            break;
+
+        if (!t.audio)
+            continue;
+
+        const long first = std::max(t.startLba, scanStart);
+        const long last = std::min(t.endLba, scanEnd);
+
+        if (first > last)
+            continue;
+
+        t.scanned = true;
+        log_message(1, "Track %d...", t.number);
+
+        for (long lba = first; lba <= last && !stop;) {
+            if (opts.cancel != nullptr && opts.cancel->load()) {
+                rep.aborted = true;
+                rep.abortReason = "cancelled";
+                stop = true;
+                break;
+            }
+
+            const long n = std::min(chunk, last - lba + 1);
+
+            progress(lba);
+
+            HealthRead r = healthRead(lba, n, c2);
+
+            if (!r.ok && c2 && !c2Confirmed && !driveDead()) {
+                // Until a read with C2 pointers has worked, a failure may mean
+                // that the drive does not support them: some drives reject the
+                // request (INVALID FIELD IN CDB), others fail or hang. Try
+                // without them.
+                HealthRead r2 = healthRead(lba, n, false);
+
+                if (r2.ok) {
+                    log_message(-1, "The drive cannot report C2 errors, only unreadable "
+                                    "sectors will be detected.");
+                    c2 = false;
+                    rep.c2Supported = false;
+                    r = r2;
+                } else if (r.senseKey == 5 && r.asc == 0x20) {
+                    log_message(-2, "The drive does not support the READ CD command.");
+                    return 1;
+                }
+            } else if (r.ok && c2) {
+                c2Confirmed = true;
+            }
+
+            if (driveDead())
+                break;
+
+            std::vector<int> c2Bytes(n, 0);
+            std::vector<char> unstable(n, 0);
+            bool chunkOk = r.ok && !r.recovered;
+
+            log_message(4, "[health] chunk %ld+%ld: %s", lba, n,
+                        chunkOk ? "ok, checking C2" : "failed or recovered, one by one");
+
+            if (chunkOk) {
+                const long bl = AUDIO_BLOCK_LEN + (c2 ? HEALTH_C2_LEN : 0);
+
+                for (long i = 0; i < n; i++) {
+                    if (c2)
+                        c2Bytes[i] = discHealthC2Count(transferBuffer_ + i * bl + AUDIO_BLOCK_LEN,
+                                                       HEALTH_C2_LEN);
+                }
+
+                if (opts.verify) {
+                    std::vector<u8> audio(n * AUDIO_BLOCK_LEN);
+
+                    for (long i = 0; i < n; i++)
+                        memcpy(&audio[i * AUDIO_BLOCK_LEN], transferBuffer_ + i * bl,
+                               AUDIO_BLOCK_LEN);
+
+                    healthSeekAway(lba);
+                    HealthRead r2 = healthRead(lba, n, c2);
+
+                    if (r2.ok && !r2.recovered) {
+                        for (long i = 0; i < n; i++) {
+                            if (memcmp(&audio[i * AUDIO_BLOCK_LEN], transferBuffer_ + i * bl,
+                                       AUDIO_BLOCK_LEN) != 0)
+                                unstable[i] = 1;
+
+                            if (c2)
+                                c2Bytes[i] = std::max(
+                                    c2Bytes[i],
+                                    discHealthC2Count(transferBuffer_ + i * bl + AUDIO_BLOCK_LEN,
+                                                      HEALTH_C2_LEN));
+                        }
+                    } else {
+                        // Examine the sectors one by one.
+                        chunkOk = false;
+                    }
+                }
+            }
+
+            for (long i = 0; i < n; i++) {
+                const long cur = lba + i;
+
+                if (opts.cancel != nullptr && opts.cancel->load()) {
+                    rep.aborted = true;
+                    rep.abortReason = "cancelled";
+                    stop = true;
+                    break;
+                }
+
+                SectorHealth sh;
+                // After an uncorrectable sector the next ones are likely to be
+                // bad too: don't waste time with re-reads. Only the first
+                // sector of a run of bad sectors is retried.
+                const int retries = badRun > 0 ? 0 : opts.retries;
+
+                if (!chunkOk)
+                    sh = healthSector(cur, c2, 0, retries);
+                else if (c2Bytes[i] > 0)
+                    sh = healthSector(cur, c2, c2Bytes[i], retries);
+                else if (unstable[i]) {
+                    sh.status = SectorHealth::CORRECTABLE;
+                    sh.cause = DiscHealthRange::UNSTABLE;
+                }
+
+                // The sector was not really examined if the drive died.
+                if (driveDead())
+                    break;
+
+                if (sh.status == SectorHealth::UNCORRECTABLE) {
+                    badRun++;
+                    if (sh.cause == DiscHealthRange::UNREADABLE)
+                        unreadableRun++;
+                    else
+                        unreadableRun = 0;
+                } else {
+                    badRun = 0;
+                    unreadableRun = 0;
+                }
+
+                if (sh.status != SectorHealth::CLEAN)
+                    log_message(3, "%s: sector %ld: %s", Msf(cur).str(), cur,
+                                sh.status == SectorHealth::CORRECTABLE ? "correctable error"
+                                                                       : "uncorrectable error");
+
+                collector.add(cur, t.number, sh);
+                rep.scanEndLba = cur;
+
+                progress(cur);
+
+                if (opts.maxErrors > 0 && rep.summary.uncorrectable >= opts.maxErrors) {
+                    log_message(-1, "Found %ld uncorrectable sectors, stopping the scan "
+                                    "(see option --max-errors).",
+                                rep.summary.uncorrectable);
+                    rep.aborted = true;
+                    rep.abortReason = "max-errors";
+                    stop = true;
+                    break;
+                }
+
+                if (unreadableRun > 0 && unreadableRun % HEALTH_ALIVE_CHECK == 0 &&
+                    testUnitReady(0) != 0) {
+                    log_message(-2, "The drive is not ready anymore, aborting the scan.");
+                    rep.aborted = true;
+                    rep.abortReason = "drive";
+                    stop = true;
+                    break;
+                }
+            }
+
+            lba += n;
+        }
+    }
+
+    log_message(1, "Scan %s.", rep.aborted ? "aborted" : "finished");
 
     return 0;
 }

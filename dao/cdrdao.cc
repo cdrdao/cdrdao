@@ -41,6 +41,7 @@ std::vector<cmdStruct> cmdInfo = {{BLANK, "blank", NEED_CDRW_W, 0, 0, 1, 0},
                                   {DISCID, "disc-id", NEED_CDR_R, 0, 0, 1, 0},
                                   {DISK_INFO, "disc-info", NEED_CDR_R, 0, 0, 1, 0},
                                   {DISK_INFO, "disk-info", NEED_CDR_R, 0, 0, 1, 0},
+                                  {DISC_HEALTH, "disc-health", NEED_CDR_R, 0, 0, 1, 0},
                                   {EJECT, "eject", NEED_CDR_R, 0, 0, 0, 0},
                                   {DRIVE_INFO, "drive-info", NEED_CDR_R, 0, 0, 1, 0},
                                   {MSINFO, "msinfo", NEED_CDR_R, 0, 0, 1, 1, 1},
@@ -91,6 +92,12 @@ DaoCommandLine::DaoCommandLine()
 #endif
     cddbServerList = {"gnudb.gnudb.org:80:/~cddb/cddb.cgi"};
 
+    healthRetries = 3;
+    healthVerify = false;
+    healthStartLba = -1;
+    healthEndLba = -1;
+    healthMaxErrors = 2000;
+
     blankingMode = CdrDriver::BLANK_MINIMAL;
     readSubchanMode = TrackData::SUBCHAN_NONE;
 }
@@ -109,6 +116,7 @@ void DaoCommandLine::printUsage()
                        "  show-data  - prints out audio data and exits\n"
                        "  read-test  - reads all audio files and exits\n"
                        "  disc-info  - shows information about inserted medium\n"
+                       "  disc-health - scans an audio CD and reports read errors as JSON\n"
                        "  disc-id    - prints out CDDB information\n"
                        "  msinfo     - shows multi session info, output is suited for scripts\n"
                        "  drive-info - shows drive information\n"
@@ -256,6 +264,25 @@ void DaoCommandLine::printUsage()
                        "  --device [proto:]{<x,y,z>|device} - sets SCSI device of CD-writer\n"
                        "  --driver <id>           - force usage of specified driver\n"
                        "  -v #                    - sets verbose level\n");
+        break;
+
+    case DISC_HEALTH:
+        log_message(0, "\nUsage: %s disc-health [options]", progName);
+        log_message(0,
+                    "options:\n"
+                    "  --device [proto:]{<x,y,z>|device} - sets SCSI device of CD-ROM reader\n"
+                    "  --driver <id>           - force usage of specified driver\n"
+                    "  --rspeed <read-speed>   - selects reading speed (default: 4)\n"
+                    "  --retries #             - re-reads of a suspicious sector (default: 3)\n"
+                    "  --verify                - read all sectors twice and compare the data\n"
+                    "  --start-lba #           - first sector to scan (default: start of audio)\n"
+                    "  --end-lba #             - last sector to scan (default: end of audio)\n"
+                    "  --max-errors #          - stop after # uncorrectable sectors, 0: no limit\n"
+                    "                            (default: 2000)\n"
+                    "  --report <file>         - write the JSON report to file instead of stdout\n"
+                    "  -v #                    - sets verbose level\n"
+                    "\nThe JSON report is written to stdout, messages go to stderr.\n"
+                    "Exit status: 0 no errors found, 1 failure, 2 read errors found.\n");
         break;
 
     case DISCID:
@@ -480,7 +507,7 @@ void DaoCommandLine::importSettings(Settings *settings)
     }
 
     if (cmd == BLANK || cmd == DISK_INFO || cmd == MSINFO || cmd == UNLOCK || cmd == DISCID ||
-        cmd == DRIVE_INFO) {
+        cmd == DRIVE_INFO || cmd == DISC_HEALTH) {
         if ((sval = settings->getString(Settings::setWriteDriver)) != NULL) {
             driverId = sval;
         }
@@ -562,7 +589,7 @@ void DaoCommandLine::exportSettings(Settings *settings)
     }
 
     if (cmd == BLANK || cmd == DISK_INFO || cmd == MSINFO || cmd == UNLOCK || cmd == DISCID ||
-        cmd == DRIVE_INFO) {
+        cmd == DRIVE_INFO || cmd == DISC_HEALTH) {
         if (!driverId.empty())
             settings->set(Settings::setWriteDriver, driverId.c_str());
 
@@ -671,6 +698,11 @@ int DaoCommandLine::parseCmdLine(const std::vector<std::string> &args, Settings 
         {"speed", number(writingSpeed, 0, NO_MAX, "Illegal writing speed")},
         {"capacity", number(userCapacity, 0, NO_MAX, "Illegal disk capacity (minutes)")},
         {"paranoia-mode", number(paranoiaMode, 0, NO_MAX, "Illegal paranoia mode")},
+        {"retries", number(healthRetries, 0, 1000, "Illegal number of retries")},
+        {"start-lba", number(healthStartLba, 0, NO_MAX, "Illegal start LBA")},
+        {"end-lba", number(healthEndLba, 0, NO_MAX, "Illegal end LBA")},
+        {"max-errors", number(healthMaxErrors, 0, NO_MAX, "Illegal maximum number of errors")},
+        {"report", text(healthReport)},
         {"buffers", number(fifoBuffers, NO_MIN, NO_MAX, "Illegal number of buffers")},
         {"session", number(session, 1, NO_MAX, "Illegal session number", &sessionGiven)},
         {"cddb-timeout", number(cddbTimeout, 1, NO_MAX, "Illegal CDDB timeout")},
@@ -764,6 +796,7 @@ int DaoCommandLine::parseCmdLine(const std::vector<std::string> &args, Settings 
         {"overburn", flag(overburn)},
         {"full-burn", flag(fullBurn)},
         {"with-cddb", flag(withCddb)},
+        {"verify", flag(healthVerify)},
     };
 
     std::vector<std::string> positional;
@@ -842,6 +875,12 @@ int DaoCommandLine::parseCmdLine(const std::vector<std::string> &args, Settings 
 
     if (positional.size() > 1 && !commandInfo.multipleTocFiles) {
         log_message(-2, "Expecting only one toc-file.");
+        return 1;
+    }
+
+    if (command == DISC_HEALTH && healthStartLba >= 0 && healthEndLba >= 0 &&
+        healthEndLba < healthStartLba) {
+        log_message(-2, "--end-lba must not be smaller than --start-lba.");
         return 1;
     }
 
@@ -1094,6 +1133,84 @@ void Cdrdao::showCDText(CdrDriver *cdr, DaoCommandLine &options)
             std::cout << "\n";
         }
     }
+}
+
+static std::atomic<bool> healthCancel(false);
+
+static void healthSignalHandler(int sig)
+{
+    healthCancel = true;
+    // The scan only notices the request between two commands, which can take
+    // long on a damaged disc or a stuck drive: a second signal terminates.
+    signal(sig, SIG_DFL);
+}
+
+int Cdrdao::discHealth(DaoCommandLine &opts, CdrDriver *cdr)
+{
+    DiscHealthOptions ho;
+    DiscHealthReport report;
+
+    ho.retries = opts.healthRetries;
+    ho.verify = opts.healthVerify;
+    ho.startLba = opts.healthStartLba;
+    ho.endLba = opts.healthEndLba;
+    ho.maxErrors = opts.healthMaxErrors;
+    ho.readSpeed = opts.readingSpeed;
+    ho.cancel = &healthCancel;
+
+    report.device = opts.scsiDevice;
+    report.driver = cdr->driverName();
+    report.scannedAt = discHealthTimestamp();
+
+    log_message(2, "CTRL-C stops the scan and reports the results so far, press it twice to "
+                   "quit immediately.");
+
+    healthCancel = false;
+    signal(SIGINT, healthSignalHandler);
+#ifdef SIGTERM
+    signal(SIGTERM, healthSignalHandler);
+#endif
+
+    int ret = cdr->scanDiscHealth(ho, report);
+
+    signal(SIGINT, SIG_DFL);
+#ifdef SIGTERM
+    signal(SIGTERM, SIG_DFL);
+#endif
+
+    cdr->rezeroUnit(0);
+
+    if (ret != 0)
+        return 1;
+
+    const std::string json = discHealthToJson(report);
+
+    if (opts.healthReport.empty()) {
+        fputs(json.c_str(), stdout);
+        fflush(stdout);
+    } else {
+        std::ofstream out(opts.healthReport, std::ios::binary | std::ios::trunc);
+
+        out << json;
+        out.close();
+        if (!out) {
+            log_message(-2, "Cannot write report \"%s\".", opts.healthReport.c_str());
+            return 1;
+        }
+        log_message(1, "Report written to \"%s\".", opts.healthReport.c_str());
+    }
+
+    const DiscHealthSummary &s = report.summary;
+
+    log_message(1, "%ld sectors scanned: %ld clean, %ld correctable, %ld uncorrectable "
+                   "(%ld C2, %ld unreadable).",
+                s.scanned, s.clean, s.correctable, s.uncorrectable, s.c2Sectors,
+                s.unreadableSectors);
+
+    if (report.aborted)
+        return 1;
+
+    return report.hasErrors() ? 2 : 0;
 }
 
 void Cdrdao::showDiskInfo(DiskInfo *di, int verbose)
@@ -2524,7 +2641,8 @@ CdrDriver *Cdrdao::selectDriver(DaoCommand cmd, std::shared_ptr<ScsiIf> scsiIf,
                                          &options);
         // if no driver is selected, yet, try to select a read driver for
         // disc-info
-        if (id == NULL && (cmd == DISK_INFO || cmd == MSINFO || cmd == DISCID))
+        if (id == NULL &&
+            (cmd == DISK_INFO || cmd == MSINFO || cmd == DISCID || cmd == DISC_HEALTH))
             id = CdrDriver::selectDriver(0, scsiIf->vendor().c_str(), scsiIf->product().c_str(),
                                          &options);
         // Still no driver, try to autodetect one

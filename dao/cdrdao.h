@@ -71,7 +71,8 @@ typedef enum {
     DISCID,
     SHOW_VERSION,
     CDTEXT,
-    EJECT
+    EJECT,
+    DISC_HEALTH
 } DaoCommand;
 
 typedef enum {
@@ -173,6 +174,14 @@ struct DaoCommandLine {
     bool printQuery;
     bool no_utf8;
 
+    // 'disc-health' command
+    int healthRetries;        // re-reads of a suspicious sector
+    bool healthVerify;        // re-read every sector and compare
+    int healthStartLba;       // first LBA to scan, -1: start of audio
+    int healthEndLba;         // last LBA to scan, -1: end of audio
+    int healthMaxErrors;      // stop after that many uncorrectable sectors, 0: no limit
+    std::string healthReport; // JSON output file, empty: stdout
+
     CdrDriver::BlankingMode blankingMode;
     TrackData::SubChannelMode readSubchanMode;
 
@@ -200,6 +209,9 @@ class Cdrdao
     void showCDText(CdrDriver *cdr, DaoCommandLine &options);
     void showDiskInfo(DiskInfo *di, int verbose);
     int showMultiSessionInfo(DiskInfo *di);
+    // Scans the audio area of the inserted disc and prints a JSON health
+    // report. Returns 0: no errors, 1: failure, 2: errors found.
+    int discHealth(DaoCommandLine &opts, CdrDriver *cdr);
     void printCddbQuery(Toc *toc);
     int readCddb(const DaoCommandLine &opts, Toc *toc, bool showEntry = false);
     void scanBus();
