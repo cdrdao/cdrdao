@@ -13,10 +13,17 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
+    - name: install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          libgtkmm-4.0-dev libsigc++-3.0-dev libglib2.0-dev-bin \
+          libao-dev libvorbis-dev libmad0-dev libflac++-dev \
+          libsamplerate0-dev libmp3lame-dev
     - name: autogen
       run: ./autogen.sh
     - name: configure
-      run: ./configure
+      run: ./configure --with-gcdmaster
     - name: make
       run: make
     - name: make check
