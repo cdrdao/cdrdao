@@ -306,6 +306,7 @@ new_track(void)
 	  = track->pregap_data_from_file = 0;
 	track->isrc[0] = track->title[0] = track->performer[0]
 	  = track->songwriter[0] = track->filename[0] = '\0';
+	track->swap = 0;
 	track->pregap = track->start = track->postgap = -1;
 
 	for (i = 0; i < NUM_OF_INDEXES; i++)
@@ -327,6 +328,7 @@ read_cue(const char *cuefile, const char *wavefile)
 	int c;
 	char file[FILENAMELEN + 1];
 	enum command filetype = UNKNOWN;
+	int swap = 0;	/* byte order of the current FILE, see trackspec.swap */
 	char timecode_buffer[TCBUFLEN];
 	char devnull[FILENAMELEN + 1];	/* just for eating CDTEXTFILE arg */
 
@@ -395,13 +397,18 @@ read_cue(const char *cuefile, const char *wavefile)
 
 			switch (cmd = get_command(f)) {
 			case MOTOROLA:
-				err_warn("big endian binary file");
+				/* big endian raw samples, cdrdao's native byte order */
+				swap = 0;
+				filetype = BINARY; break;
 			case BINARY:
+				/* little endian raw samples, need byte swapping */
+				swap = 1;
 				filetype = BINARY; break;
 			case AIFF: case MP3:
 				err_warn("AIFF and MP3 not supported by "
 					 "cdrdao");
 			case WAVE:
+				swap = 0;
 				if (wavefile) {
 					strncpy(file, wavefile, FILENAMELEN);
 					file[FILENAMELEN] = '\0';
@@ -456,6 +463,7 @@ read_cue(const char *cuefile, const char *wavefile)
 			*/
 
 			strcpy(track->filename, file);
+			track->swap = swap;
 			break;
 		case TITLE:
 			get_cdtext(f, TITLE, track->title, ONETRACK);
@@ -596,13 +604,18 @@ read_cue(const char *cuefile, const char *wavefile)
 
 			switch (cmd = get_command(f)) {
 			case MOTOROLA:
-				err_warn("big endian binary file");
+				/* big endian raw samples, cdrdao's native byte order */
+				swap = 0;
+				filetype = BINARY; break;
 			case BINARY:
+				/* little endian raw samples, need byte swapping */
+				swap = 1;
 				filetype = BINARY; break;
 			case AIFF: case MP3:
 				err_warn("AIFF and MP3 not supported by "
 					 "cdrdao");
 			case WAVE:
+				swap = 0;
 				if (wavefile) {
 					strncpy(file, wavefile, FILENAMELEN);
 					file[FILENAMELEN] = '\0';
@@ -767,6 +780,8 @@ write_track(struct trackspec *tr, FILE *f, int i, int l, int cdtext)
 	start = 0;
 	if (tr->mode == AUDIO) {
 		ifprintf(f, i, l, "AUDIOFILE \"%s\" ", tr->filename);
+		if (tr->swap)
+			fprintf(f, "SWAP ");
 		if (tr->start != -1) {
 			if (tr->pregap_data_from_file) {
 				start = tr->start - tr->pregap;

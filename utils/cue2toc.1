@@ -195,11 +195,15 @@ The
 .I string
 contains the name of the file followed by one of
 .BR "BINARY" ", " "MOTOROLA" ", " "AIFF" ", " "WAVE" " or " "MP3" "."
-As far as
-.B cue2toc
-is concerned the type of the file is effectively ignored.
-Nonetheless
-.BR "MOTOROLA" ", " "AIFF" " and " "MP3"
+.B BINARY
+files contain raw little endian audio samples, so audio tracks using
+them get the
+.B SWAP
+flag in the TOC file.
+.B MOTOROLA
+files contain raw big endian audio samples, which is cdrdao's native
+byte order.
+.BR "AIFF" " and " "MP3"
 cause printing of a warning message since these file types can
 not be used directly with cdrdao.
 

@@ -343,6 +343,7 @@ static struct trackspec *new_track(void)
         0;
     track->isrc[0] = track->title[0] = track->performer[0] = track->songwriter[0] =
         track->filename[0] = '\0';
+    track->swap = 0;
     track->pregap = track->start = track->postgap = -1;
 
     for (i = 0; i < NUM_OF_INDEXES; i++)
@@ -362,6 +363,7 @@ struct cuesheet *read_cue(const char *cuefile, const char *wavefile)
     size_t n;
     int c;
     char file[FILENAMELEN + 1];
+    int swap = 0; /* byte order of the current FILE, see trackspec::swap */
     char timecode_buffer[TCBUFLEN];
     char devnull[FILENAMELEN + 1]; /* just for eating CDTEXTFILE arg */
 
@@ -432,14 +434,19 @@ struct cuesheet *read_cue(const char *cuefile, const char *wavefile)
 
             switch (cmd = get_command(f)) {
             case MOTOROLA:
-                err_warn("big endian binary file");
+                /* big endian raw samples, cdrdao's native byte order */
+                swap = 0;
+                break;
             case BINARY:
+                /* little endian raw samples, need to be byte swapped */
+                swap = 1;
                 break;
             case AIFF:
                 err_warn("AIFF not supported by cdrdao");
             case MP3:
             case OGG:
             case WAVE:
+                swap = 0;
                 if (wavefile) {
                     strncpy(file, wavefile, FILENAMELEN);
                     file[FILENAMELEN] = '\0';
@@ -495,6 +502,7 @@ struct cuesheet *read_cue(const char *cuefile, const char *wavefile)
              */
 
             strcpy(track->filename, file);
+            track->swap = swap;
             break;
         case TITLE:
             get_cdtext(f, TITLE, track->title, ONETRACK);
@@ -633,8 +641,12 @@ struct cuesheet *read_cue(const char *cuefile, const char *wavefile)
 
             switch (cmd = get_command(f)) {
             case MOTOROLA:
-                err_warn("big endian binary file");
+                /* big endian raw samples, cdrdao's native byte order */
+                swap = 0;
+                break;
             case BINARY:
+                /* little endian raw samples, need to be byte swapped */
+                swap = 1;
                 break;
             case AIFF:
                 err_warn("AIFF and MP3 not supported by "
@@ -642,6 +654,7 @@ struct cuesheet *read_cue(const char *cuefile, const char *wavefile)
             case MP3:
             case OGG:
             case WAVE:
+                swap = 0;
                 if (wavefile) {
                     strncpy(file, wavefile, FILENAMELEN);
                     file[FILENAMELEN] = '\0';
@@ -816,6 +829,8 @@ static void write_track(struct trackspec *tr, std::ostream &f, int i, int l, int
     start = 0;
     if (tr->mode == TrackData::AUDIO) {
         ifprintf(f, i, l, "AUDIOFILE \"%s\" ", tr->filename);
+        if (tr->swap)
+            f << "SWAP ";
         if (tr->start != -1) {
             if (tr->pregap_data_from_file) {
                 start = tr->start - tr->pregap;

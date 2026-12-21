@@ -183,7 +183,8 @@ static void printHelp()
     message(0, "  -v    set verbosity level");
     message(0, "  -C    try to convert the bin file referenced by the toc to a format\n        "
                "compatible with cue files");
-    message(0, "  -s    when -C is specified, byte swap audio data when writing new bin file");
+    message(0, "  -s    when -C is specified, byte swap audio data when writing new bin file\n"
+               "        (the cue file type is set to match the resulting byte order)");
     message(0, "\nMutually exclusive options:");
     message(0, "  -h    print this help text");
     message(0, "  -V    print the version number");
@@ -309,6 +310,8 @@ int main(int argc, char **argv)
     std::string binFileName;
     int err = 0;
     int subchan_data_found = 0;
+    int audio_big_endian = 0;    // some audio track data is big endian
+    int audio_little_endian = 0; // some audio track data is little endian
 
     // first make some consistency checks, surely not complete to identify
     // toc-files that can be correctly converted to cue files
@@ -349,6 +352,15 @@ int main(int argc, char **argv)
 
             // check if whole toc-file just references a single bin file
             if (strun->TrackData::type() == TrackData::DATAFILE) {
+                // cdrdao's native raw audio byte order is big endian,
+                // 'SWAP' marks little endian samples
+                if (trun->type() == TrackData::AUDIO) {
+                    if (strun->swapSamples())
+                        audio_little_endian = 1;
+                    else
+                        audio_big_endian = 1;
+                }
+
                 if (binFileName.empty()) {
                     binFileName = strun->filename();
                 } else {
@@ -392,6 +404,11 @@ int main(int argc, char **argv)
         err = 1;
     }
 
+    if (audio_big_endian && audio_little_endian) {
+        message(-2, "Cannot convert: audio tracks use different byte orders.");
+        err = 1;
+    }
+
     if (err) {
         message(-2, "Cannot convert toc-file '%s' to a cue file.", tocFile);
         return 1;
@@ -404,12 +421,17 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (convertedBinFile) {
-        // cue file needs to reference the new bin file
-        out << "FILE \"" << convertedBinFile << "\" BINARY" << "\n";
-    } else {
-        out << "FILE \"" << binFileName << "\" BINARY" << "\n";
-    }
+    // The cue file type BINARY means little endian audio samples, MOTOROLA
+    // means big endian. Audio samples are byte swapped when converting the
+    // bin file with -s.
+    bool big_endian = audio_big_endian;
+    if (convertedBinFile && byteSwapBinAudio)
+        big_endian = !big_endian;
+    if (!audio_big_endian && !audio_little_endian)
+        big_endian = false; // no audio tracks
+
+    out << "FILE \"" << (convertedBinFile ? convertedBinFile : binFileName.c_str()) << "\" "
+        << (big_endian ? "MOTOROLA" : "BINARY") << "\n";
 
     long offset = 0;
 
@@ -503,13 +525,12 @@ int main(int argc, char **argv)
     message(1, "cue file may not be correct. This program just checks for");
     message(1, "the most obvious toc-file features that cannot be converted to");
     message(1, "a cue file.");
-    message(1, "");
-    message(1, "Furthermore, if the toc-file contains audio tracks the byte");
-    message(1, "order of the image file will be wrong which results in static");
-    message(1, "noise when the resulting cue file is used for recording");
-    message(1, "(even with cdrdao itself). This can be corrected by creating");
-    message(1, "a new image file with the -C option and specifying the -s flag");
-    message(1, "to byte swap the audio tracks.");
+
+    if (big_endian) {
+        message(1, "");
+        message(1, "Audio data is big endian (cue file type MOTOROLA). Use -C and -s");
+        message(1, "to create a little endian (BINARY) image if a program needs it.");
+    }
 
     return 0;
 }

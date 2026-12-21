@@ -48,7 +48,7 @@ struct trackspec {
     char performer[CDTEXTLEN + 1];
     char songwriter[CDTEXTLEN + 1];
     char filename[FILENAMELEN + 1];
-    ;
+    int swap; /* boolean: raw audio file is little endian (BINARY) */
     long pregap;                  /* Pre-gap in frames */
     int pregap_data_from_file;    /* boolean */
     long start;                   /* track start in frames */

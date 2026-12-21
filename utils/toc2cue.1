@@ -9,6 +9,9 @@ into a .cue file
 .B toc2cue
 .BR [\| \-v
 .IB verbosity_level \|]
+.BR [\| \-s \|]
+.BR [\| \-C
+.IB output_bin_file \|]
 .I input_toc_file output_cue_file
 .PP
 .B toc2cue
@@ -22,14 +25,28 @@ into a .cue file.
 
 Please note that the resulting cue file is only valid if the toc-file was created with
 .I cdrdao(1)
-using the commands 'read-toc' or 'read-cd'. For manually created or edited toc-files the cue file may not be correct. This program just checks for the most obvious toc-file features that cannot be converted to a cue file. Furthermore, if the toc-file contains audio tracks the byte order of the image file will be wrong. This will result in static noise when the cue file is used for recording (even with
+using the commands 'read-toc' or 'read-cd'. For manually created or edited toc-files the cue file may not be correct. This program just checks for the most obvious toc-file features that cannot be converted to a cue file.
+
+Audio samples in image files written by
 .I cdrdao(1)
-itself).
+are big endian, which the cue file declares with the file type MOTOROLA. Little endian audio data (tracks marked SWAP in the toc-file, or an image converted with
+.B \-C
+and
+.BR \-s )
+is declared with the file type BINARY.
 
 .SH "OPTIONS"
 .TP
 .BI "\-v " verbosity_level
 Sets the verbosity level to use, can be a integer between 1 and 3. By default, only fatal errors are displayed. A verbosity level of 1 shows warnings, 2 warnings and errors, 3 warnings, errors and internal errors.
+.TP
+.BI "\-C " output_bin_file
+Writes a new image file with subchannel data removed, and makes the cue file reference it.
+.TP
+.B \-s
+When used with
+.BR \-C ,
+byte swaps the audio samples written to the new image file. Use this for programs that do not support the MOTOROLA file type.
 .TP
 .B \-V
 Prints the version of toc2cue.
