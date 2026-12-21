@@ -4406,9 +4406,17 @@ long CdrDriver::audioRead(TrackData::SubChannelMode sm, int byteOrder, Sample *b
     }
 
     if (remote_ && startLba > audioReadLastLba_) {
-        long totalTrackLen = audioReadTrackInfo_[audioReadActTrack_ + 1].start -
-                             audioReadTrackInfo_[audioReadActTrack_].start;
-        long progress = startLba - audioReadTrackInfo_[audioReadActTrack_].start;
+        // Take the track from the TOC, not from audioReadActTrack_: that one
+        // follows the Q sub-channel, which is missing when the drive does not
+        // return sub-channel data, and wrong after a corrupt Q sub-channel.
+        int track = audioReadStartTrack_;
+
+        while (track < audioReadEndTrack_ && startLba >= audioReadTrackInfo_[track + 1].start)
+            track++;
+
+        long totalTrackLen =
+            audioReadTrackInfo_[track + 1].start - audioReadTrackInfo_[track].start;
+        long progress = startLba - audioReadTrackInfo_[track].start;
         long totalProgress;
 
         if (progress > 0) {
@@ -4427,8 +4435,8 @@ long CdrDriver::audioRead(TrackData::SubChannelMode sm, int byteOrder, Sample *b
             totalProgress = 0;
         }
 
-        sendReadCdProgressMsg(RCD_EXTRACTING, audioReadInfo_->tracks, audioReadActTrack_ + 1,
-                              progress, totalProgress);
+        sendReadCdProgressMsg(RCD_EXTRACTING, audioReadInfo_->tracks, track + 1, progress,
+                              totalProgress);
 
         audioReadLastLba_ = startLba;
     }
@@ -4462,8 +4470,14 @@ long CdrDriver::audioRead(TrackData::SubChannelMode sm, int byteOrder, Sample *b
 
                 // log_message(0, "LastLba: %ld, ActLba: %ld", audioReadActLba_, atime.lba());
 
+                // Only accept a Q sub-channel whose position is close to the
+                // sector it was read with. The CRC of PQ data is not checked
+                // (crcInvalid()), and a corrupt one pointing far ahead would
+                // otherwise set audioReadActLba_ past every later sector and
+                // freeze audioReadActTrack_, the pre-gap and the index detection.
                 if (t >= audioReadStartTrack_ && t <= audioReadEndTrack_ &&
                     atime.lba() > audioReadActLba_ &&
+                    labs(atime.lba() - 150 - (startLba + i)) <= MAX_Q_POSITION_DEVIATION &&
                     atime.lba() - 150 < audioReadTrackInfo_[t + 1].start) {
                     Msf time(chan->min(), chan->sec(), chan->frame()); // track rel time
 
