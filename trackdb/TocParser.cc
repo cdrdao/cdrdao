@@ -392,6 +392,12 @@ class TocParser
     TocParser(std::string input, const char *filename)
         : lexer_(std::move(input), filename), filename_(filename)
     {
+        // Directory of the toc file, to locate relative audio and data files.
+        auto slash = std::string(filename).rfind('/');
+        if (slash == std::string::npos)
+            tocDir_ = ".";
+        else
+            tocDir_ = std::string(filename).substr(0, slash + 1);
     }
 
     Toc *parse();
@@ -400,6 +406,7 @@ class TocParser
     Lexer lexer_;
     std::deque<Token> la_; // lookahead buffer
     const char *filename_;
+    std::string tocDir_;
     int error_ = 0;
 
     const Token &peek(size_t k = 0)
@@ -818,7 +825,7 @@ std::unique_ptr<SubTrack> TocParser::subTrack(TrackData::Mode trackType,
 
     if (st->length() == 0) {
         // try to determine length
-        if (st->determineLength() != 0) {
+        if (st->determineLength(tocDir_) != 0) {
             log_message(-2, "%s:%d: Cannot determine length of track data specification.",
                         filename_, lineNr);
             error_ = 1;

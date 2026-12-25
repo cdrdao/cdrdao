@@ -1,0 +1,16 @@
+TOC TYPE: CD_DA
+TRACK  1  Mode AUDIO:
+          COPY NOT PERMITTED
+          NO PRE-EMPHASIS
+          TWO CHANNEL AUDIO
+          START  00:00:00(     0)
+          END    00:10:00(   750)
+
+TRACK  2  Mode AUDIO:
+          COPY NOT PERMITTED
+          NO PRE-EMPHASIS
+          TWO CHANNEL AUDIO
+          PREGAP 00:02:30(   180)
+          START  00:12:30(   930)
+          INDEX  2 00:16:30(  1230)
+          END    00:20:00(  1500)

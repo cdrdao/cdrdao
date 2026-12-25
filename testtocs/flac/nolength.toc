@@ -1,0 +1,10 @@
+CD_DA
+
+// No length given, and file names relative to this file
+TRACK AUDIO
+FILE "silence.flac" 0
+
+TRACK AUDIO
+FILE "silence.flac" 0
+START 00:02:30
+INDEX 00:04:00

@@ -479,6 +479,9 @@ bool processMixedString(std::string &str, bool &is_utf8)
     return true;
 }
 
+// Locates 'file', which is named in a toc file located in directory 'path'.
+// 'abs' is set to its absolute file name. The directory of the toc file has
+// precedence over the current directory.
 bool resolveFilename(std::string &abs, const char *file, const char *path)
 {
     struct stat st;
@@ -490,26 +493,18 @@ bool resolveFilename(std::string &abs, const char *file, const char *path)
         return true;
     }
 
-    // Now checks if file is readable in current directory. Current
-    // directory has precedence over search path.
-    if (stat(file, &st) == 0 && (st.st_mode & S_IFREG)) {
-        char cwd[1024];
-        if (getcwd(cwd, 1024)) {
-            abs = cwd;
-            abs += "/";
-        }
-        abs += file;
-        return true;
-    }
+    std::string tocDirFile = path;
+    if (!tocDirFile.empty() && tocDirFile.back() != '/')
+        tocDirFile += "/";
+    tocDirFile += file;
 
-    // Now check in search path.
-    std::string afile = path;
-    if (*(afile.end()) != '/')
-        afile += "/";
-    afile += file;
-    if (stat(afile.c_str(), &st) == 0 && (st.st_mode & S_IFREG)) {
-        abs = afile;
-        return true;
+    for (const std::string &candidate : {tocDirFile, std::string(file)}) {
+        if (stat(candidate.c_str(), &st) == 0 && (st.st_mode & S_IFREG)) {
+            std::error_code ec;
+            auto absPath = std::filesystem::absolute(candidate, ec);
+            abs = ec ? candidate : absPath.lexically_normal().generic_string();
+            return true;
+        }
     }
 
     // File not found.

@@ -1461,12 +1461,43 @@ int Cdrdao::readCddb(const DaoCommandLine &opts, Toc *toc, bool showEntry)
 
     resultIdx = -1;
 
-    if (results.size() > 1 || !results[0].exactMatch) {
+    // Servers such as gnudb often return several entries for the same disc,
+    // e.g. re-submissions from a different pressing whose track offsets
+    // differ by a few frames, listed under renumbered disc IDs. If exactly
+    // one of them was submitted under this disc's own ID, take it.
+    if (results.size() > 1) {
+        const size_t maxProbe = 10;
+        std::string ownId = cddb.cddbId();
+        int matchIdx = -1;
+        int nMatches = 0;
 
-        if (results.size() == 1)
-            log_message(0, "Found following inexact match:");
-        else
-            log_message(0, "Found following inexact matches:");
+        for (size_t i = 0; i < results.size() && i < maxProbe; i++) {
+            auto &entry = cddb.readDb(results[i].category, results[i].diskId, false);
+            if (!entry)
+                continue;
+            for (const auto &id : entry->discIds) {
+                if (id == ownId) {
+                    if (nMatches++ == 0)
+                        matchIdx = i;
+                    break;
+                }
+            }
+        }
+
+        if (nMatches == 1) {
+            resultIdx = matchIdx;
+            log_message(1, "CDDB: %zu entries found, selecting %s which matches disc ID %s.",
+                        results.size(), results[resultIdx].diskId.c_str(), ownId.c_str());
+        }
+    }
+
+    if (resultIdx < 0 && (results.size() > 1 || !results[0].exactMatch)) {
+        bool allExact = true;
+        for (const auto &r : results)
+            allExact = allExact && r.exactMatch;
+
+        log_message(0, "Found following %s match%s:", allExact ? "exact" : "inexact",
+                    results.size() == 1 ? "" : "es");
 
         log_message(0, "\n    DISKID   CATEGORY     TITLE\n");
 
@@ -1507,7 +1538,7 @@ int Cdrdao::readCddb(const DaoCommandLine &opts, Toc *toc, bool showEntry)
             log_message(0, "No match selected.");
             return 1;
         }
-    } else {
+    } else if (resultIdx < 0) {
         resultIdx = 0;
     }
 

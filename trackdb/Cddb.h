@@ -56,6 +56,7 @@ class Cddb
         int ntracks;
         std::vector<std::string> trackTitles;
         std::vector<std::string> trackExt;
+        std::vector<std::string> discIds; // from the record's DISCID= line(s)
 
         CddbEntry(int n) : ntracks(n), trackTitles(n, std::string()), trackExt(n, std::string()) {}
     };
@@ -76,7 +77,11 @@ class Cddb
     const std::vector<QueryResults> &queryResults() { return queryResults_; }
     const std::optional<CddbEntry> &dbEntry() { return cddbEntry_; }
 
-    std::optional<CddbEntry> &readDb(const std::string &category, const std::string &diskId);
+    std::optional<CddbEntry> &readDb(const std::string &category, const std::string &diskId,
+                                     bool saveLocal = true);
+
+    // CDDB disc ID of the current toc, as 8 lowercase hex digits
+    std::string cddbId() { return calcCddbId(); }
 
     int addAsCdText(Toc *toc);
 

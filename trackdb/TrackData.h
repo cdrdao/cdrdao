@@ -110,7 +110,8 @@ class TrackData
     void swapSamples(int f) { swapSamples_ = f != 0 ? 1 : 0; }
     int swapSamples() const { return swapSamples_; }
 
-    int determineLength();
+    // 'searchDir' is used to locate the file if its name is relative.
+    int determineLength(const std::string &searchDir = "");
     int check(int trackNr) const;
 
     void effectiveFilename(const std::string &);
@@ -125,6 +126,7 @@ class TrackData
                           unsigned long *datalen = 0);
     static int audioDataLength(const std::string &fname, long offset, unsigned long *length);
     static FileType audioFileType(const std::string &filename);
+    static bool flacLength(const std::string &filename, unsigned long *length);
     static int dataFileLength(const std::string &fname, long offset, unsigned long *length);
 
     static unsigned long dataBlockSize(Mode, SubChannelMode);

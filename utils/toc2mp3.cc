@@ -570,6 +570,11 @@ int main(int argc, char **argv)
         message(-10, "Failed to read toc-file '%s'.", tocFile);
     }
 
+    // Check and resolve input files paths
+    if (!toc->resolveFilenames(tocFile)) {
+        message(-10, "Cannot locate all input files of toc-file '%s'.", tocFile);
+    }
+
     if ((lf = init_encoder(bitrate, vbr)) == NULL) {
         message(-10, "Cannot initialize lame encoder");
     }

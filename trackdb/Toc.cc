@@ -156,9 +156,11 @@ bool Toc::resolveFilenames(const char *filename)
     // Resolve all relative filenames to absoluate paths wrt to the toc
     // file current directory.
     std::string path = filename;
-    path = path.substr(0, path.rfind('/'));
-    if (path.empty())
+    auto slash = path.rfind('/');
+    if (slash == std::string::npos)
         path = ".";
+    else
+        path.resize(slash + 1);
 
     for (TrackEntry *t = tracks_; t != NULL; t = t->next)
         if (!t->track->resolveFilename(path.c_str()))

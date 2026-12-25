@@ -812,6 +812,9 @@ expected to have little endian byte order. The option --swap reverses
 the expected byte order for all raw and WAVE files. Only filenames
 with a ".wav" ending are treated as WAVE files.
 
+A relative <filename> is first searched in the directory of the toc-file,
+then in the current directory. This also applies to DATAFILE.
+
 If cdrdao was built with the corresponding libraries, files ending in
 ".mp3", ".ogg" and ".flac" are decoded to temporary WAVE files (see options
 .B --tmpdir

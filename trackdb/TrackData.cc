@@ -34,6 +34,10 @@
 #define O_BINARY 0
 #endif
 
+#ifdef HAVE_FLAC_SUPPORT
+#include <FLAC/metadata.h>
+#endif
+
 #include "Msf.h"
 #include "TrackData.h"
 #include "log.h"
@@ -226,13 +230,20 @@ unsigned long TrackData::length() const
 //         3: track needs conversion to WAV
 //         4: format is not supported
 
-int TrackData::determineLength()
+int TrackData::determineLength(const std::string &searchDir)
 {
     unsigned long len;
 
+    // Same lookup as Toc::resolveFilenames(). 'filename_' is left alone so
+    // that the name is still printed as it was specified.
+    std::string fname = filename_;
+    if (type_ == DATAFILE && !searchDir.empty() &&
+        !Util::resolveFilename(fname, filename_.c_str(), searchDir.c_str()))
+        fname = filename_;
+
     if (type_ == DATAFILE) {
         if (mode_ == AUDIO) {
-            switch (audioDataLength(filename_, offset_, &len)) {
+            switch (audioDataLength(fname, offset_, &len)) {
             case 1:
                 log_message(-2, "Cannot open audio file \"%s\": %s", filename_.c_str(),
                             strerror(errno));
@@ -298,7 +309,7 @@ int TrackData::determineLength()
                 length_ = len * sizeof(Sample);
             }
         } else {
-            switch (dataFileLength(filename_, offset_, &len)) {
+            switch (dataFileLength(fname, offset_, &len)) {
             case 1:
                 log_message(-2, "Cannot open data file \"%s\": %s", filename_.c_str(),
                             strerror(errno));
@@ -844,7 +855,11 @@ int TrackData::audioDataLength(const std::string &fname, long offset, unsigned l
     if (ftype == WAVE) {
         if (waveLength(fname, offset, &headerLength, length) != 0)
             return 3;
-    } else if (ftype == MP3 || ftype == OGG || ftype == FLAC) {
+    } else if (ftype == FLAC) {
+        // 'offset' applies to the decoded file, can't be used here.
+        if (offset != 0 || !flacLength(fname, length))
+            return 5;
+    } else if (ftype == MP3 || ftype == OGG) {
         return 5;
     } else {
         if (((buf.st_size - offset) % sizeof(Sample)) != 0) {
@@ -856,6 +871,31 @@ int TrackData::audioDataLength(const std::string &fname, long offset, unsigned l
     }
 
     return 0;
+}
+
+// Reads length in samples from the header of a FLAC file, without decoding it.
+// return: true:  OK
+//         false: length unknown until the file is decoded: no FLAC support, no
+//                sample count in the header, or not 44.1 kHz stereo
+bool TrackData::flacLength(const std::string &filename, unsigned long *length)
+{
+#ifdef HAVE_FLAC_SUPPORT
+    FLAC__StreamMetadata info;
+
+    if (!FLAC__metadata_get_streaminfo(filename.c_str(), &info)) {
+        log_message(-2, "Cannot read FLAC header of file \"%s\".", filename.c_str());
+        return false;
+    }
+
+    const FLAC__StreamMetadata_StreamInfo &si = info.data.stream_info;
+    if (si.total_samples == 0 || si.sample_rate != 44100 || si.channels != 2)
+        return false;
+
+    *length = si.total_samples;
+    return true;
+#else
+    return false;
+#endif
 }
 
 // Sets 'length' to length of given data file.

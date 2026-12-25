@@ -21,6 +21,8 @@ if (! -x $cdrdao && -x "$cdrdao.exe") {
 opendir DIRH, "." || die "Could not opendir current dir";
 
 my @all = readdir DIRH;
+# Not in the current directory, to check relative file names.
+push @all, glob("flac/*.toc");
 closedir DIRh;
 
 foreach my $f (@all) {

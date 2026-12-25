@@ -590,7 +590,8 @@ int Cddb::queryDb()
  * Return: 0: OK
  *         1: communication error or could not retrieve CDDB entry
  */
-std::optional<Cddb::CddbEntry> &Cddb::readDb(const std::string &category, const std::string &diskId)
+std::optional<Cddb::CddbEntry> &Cddb::readDb(const std::string &category, const std::string &diskId,
+                                             bool saveLocal)
 {
     int code[3];
     int localRecordFd = -1;
@@ -614,7 +615,8 @@ std::optional<Cddb::CddbEntry> &Cddb::readDb(const std::string &category, const 
         log_message(4, "CDDB: READ response: %s", resp->c_str());
 
         if (code[0] == 2) {
-            if ((localRecordFd = createLocalCddbFile(category, diskId)) == -2) {
+            if (saveLocal &&
+                (localRecordFd = createLocalCddbFile(category, diskId)) == -2) {
                 log_message(-1, "Existing local CDDB record for %s/%s will not be overwritten.",
                             category.c_str(), diskId.c_str());
             }
@@ -1082,7 +1084,23 @@ int Cddb::readDbEntry(int localRecordFd)
             std::string key = resp->substr(0, equal);
             std::string value = resp->substr(equal + 1);
 
-            if (key == "DTITLE") {
+            if (key == "DISCID") {
+                // comma-separated list, may span several DISCID= lines
+                std::string::size_type pos = 0;
+                while (pos <= value.size()) {
+                    auto comma = value.find(',', pos);
+                    if (comma == std::string::npos)
+                        comma = value.size();
+                    std::string id = value.substr(pos, comma - pos);
+                    Util::trimSpaces(id);
+                    if (!id.empty()) {
+                        for (auto &c : id)
+                            c = tolower(static_cast<unsigned char>(c));
+                        cddbEntry_->discIds.push_back(id);
+                    }
+                    pos = comma + 1;
+                }
+            } else if (key == "DTITLE") {
                 cddbEntry_->diskArtist = value;
             } else if (key == "EXTD") {
                 cddbEntry_->diskExt = value;
